@@ -100,6 +100,71 @@ async fn lock(
     Ok(())
 }
 
+/// Takes the module's turn in the guild as [`lock`] does; without `wait`, only when nobody else
+/// has it. Returns whether it was taken.
+async fn module_turn(
+    tx: &mut Transaction<'_, Postgres>,
+    module: &ModuleId,
+    guild: i64,
+    wait: bool,
+) -> Result<bool, StorageError> {
+    if wait {
+        lock(tx, module, guild).await?;
+        return Ok(true);
+    }
+    sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended($1 || ':' || $2::text, 0))",
+    )
+    .bind(module.as_str())
+    .bind(guild)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(backend)
+}
+
+/// Checks, with the module's turn taken, that one more key fits the module's quota in the guild;
+/// entries that ran out but are not purged yet make way first.
+async fn room_for_a_new_key(
+    tx: &mut Transaction<'_, Postgres>,
+    module: &ModuleId,
+    guild: i64,
+) -> Result<(), StorageError> {
+    let usage = "SELECT COALESCE(
+                         (SELECT entries FROM module_kv_usage
+                          WHERE module = $1 AND guild_id = $2),
+                         0)";
+    let mut kept: i64 = sqlx::query_scalar(usage)
+        .bind(module.as_str())
+        .bind(guild)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(backend)?;
+    if usize::try_from(kept).unwrap_or(usize::MAX) >= MAX_ENTRIES {
+        // The entries that ran out but are not purged yet take room: they go first.
+        sqlx::query(
+            "DELETE FROM module_kv WHERE ctid IN (
+                     SELECT ctid FROM module_kv
+                     WHERE module = $1 AND guild_id = $2 AND expires_at <= now()
+                     LIMIT 1000)",
+        )
+        .bind(module.as_str())
+        .bind(guild)
+        .execute(&mut **tx)
+        .await
+        .map_err(backend)?;
+        kept = sqlx::query_scalar(usage)
+            .bind(module.as_str())
+            .bind(guild)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(backend)?;
+    }
+    if usize::try_from(kept).unwrap_or(usize::MAX) >= MAX_ENTRIES {
+        return Err(StorageError::QuotaExceeded { limit: MAX_ENTRIES });
+    }
+    Ok(())
+}
+
 /// One key's writes take turns.
 async fn lock_key(
     tx: &mut Transaction<'_, Postgres>,
@@ -129,6 +194,99 @@ async fn lock_direct_message_component_route(
         .await
         .map_err(backend)?;
     Ok(())
+}
+
+impl Db {
+    /// One try of [`StorageBackend::put`]. Without `wait`, `None` says the module's turn was
+    /// taken by someone else and nothing was written.
+    #[allow(clippy::too_many_arguments)]
+    async fn put_once(
+        &self,
+        module: &ModuleId,
+        guild: i64,
+        key: &str,
+        value: &serde_json::Value,
+        ttl: Option<Duration>,
+        expect: Expect,
+        wait: bool,
+    ) -> Result<Option<i64>, StorageError> {
+        let mut tx = self.pool.begin().await.map_err(backend)?;
+        lock_key(&mut tx, module, guild, key).await?;
+        // An expired entry is as good as none. Taking it away moves the count the table keeps, so
+        // the turn of the module comes first, as for a new key: the two orders of locks differ
+        // otherwise, and an expired key and a new one wait for each other.
+        let expired: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM module_kv
+             WHERE module = $1 AND guild_id = $2 AND key = $3 AND expires_at <= now()",
+        )
+        .bind(module.as_str())
+        .bind(guild)
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(backend)?;
+        if expired.is_some() {
+            if !module_turn(&mut tx, module, guild, wait).await? {
+                return Ok(None);
+            }
+            sqlx::query(
+                "DELETE FROM module_kv
+                 WHERE module = $1 AND guild_id = $2 AND key = $3 AND expires_at <= now()",
+            )
+            .bind(module.as_str())
+            .bind(guild)
+            .bind(key)
+            .execute(&mut *tx)
+            .await
+            .map_err(backend)?;
+        }
+        let current: Option<i64> = sqlx::query_scalar(
+            "SELECT revision FROM module_kv WHERE module = $1 AND guild_id = $2 AND key = $3",
+        )
+        .bind(module.as_str())
+        .bind(guild)
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(backend)?;
+        match expect {
+            Expect::Any => {}
+            Expect::Missing if current.is_none() => {}
+            Expect::Revision(wanted) if current == Some(wanted) => {}
+            _ => return Err(StorageError::Conflict),
+        }
+        if current.is_none() {
+            // New keys take turns, so the count is exact. It is read from the row the table keeps
+            // for the module and the guild, so a new entry costs the same however many there are.
+            if !module_turn(&mut tx, module, guild, wait).await? {
+                return Ok(None);
+            }
+            room_for_a_new_key(&mut tx, module, guild).await?;
+        }
+        let seconds = ttl.map(|ttl| ttl.as_secs_f64().max(1.0));
+        let revision: i64 = sqlx::query_scalar(
+            "INSERT INTO module_kv (module, guild_id, key, value, revision, expires_at)
+             VALUES ($1, $2, $3, $4, nextval('module_kv_revisions'),
+                     CASE WHEN $5::float8 IS NULL THEN NULL
+                          ELSE now() + make_interval(secs => $5::float8) END)
+             ON CONFLICT (module, guild_id, key) DO UPDATE
+                SET value = EXCLUDED.value,
+                    revision = EXCLUDED.revision,
+                    expires_at = EXCLUDED.expires_at,
+                    updated_at = now()
+             RETURNING revision",
+        )
+        .bind(module.as_str())
+        .bind(guild)
+        .bind(key)
+        .bind(value)
+        .bind(seconds)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(backend)?;
+        tx.commit().await.map_err(backend)?;
+        Ok(Some(revision))
+    }
 }
 
 #[async_trait]
@@ -227,110 +385,19 @@ impl StorageBackend for Db {
         expect: Expect,
     ) -> Result<i64, StorageError> {
         let guild = guild_id(guild)?;
-        let mut tx = self.pool.begin().await.map_err(backend)?;
-        lock_key(&mut tx, module, guild, key).await?;
-        // An expired entry is as good as none. Taking it away moves the count the table keeps, so
-        // the turn of the module comes first, as for a new key: the two orders of locks differ
-        // otherwise, and an expired key and a new one wait for each other.
-        let expired: Option<i32> = sqlx::query_scalar(
-            "SELECT 1 FROM module_kv
-             WHERE module = $1 AND guild_id = $2 AND key = $3 AND expires_at <= now()",
-        )
-        .bind(module.as_str())
-        .bind(guild)
-        .bind(key)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(backend)?;
-        if expired.is_some() {
-            lock(&mut tx, module, guild).await?;
-            sqlx::query(
-                "DELETE FROM module_kv
-                 WHERE module = $1 AND guild_id = $2 AND key = $3 AND expires_at <= now()",
-            )
-            .bind(module.as_str())
-            .bind(guild)
-            .bind(key)
-            .execute(&mut *tx)
-            .await
-            .map_err(backend)?;
+        // Most writes never wait for the module's turn. One that would, a new key in a busy
+        // guild, gives its connection back and waits for the turn in this process first, so a
+        // burst of new keys does not hold every connection of the pool (see `Turns`).
+        if let Some(revision) = self
+            .put_once(module, guild, key, &value, ttl, expect, false)
+            .await?
+        {
+            return Ok(revision);
         }
-        let current: Option<i64> = sqlx::query_scalar(
-            "SELECT revision FROM module_kv WHERE module = $1 AND guild_id = $2 AND key = $3",
-        )
-        .bind(module.as_str())
-        .bind(guild)
-        .bind(key)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(backend)?;
-        match expect {
-            Expect::Any => {}
-            Expect::Missing if current.is_none() => {}
-            Expect::Revision(wanted) if current == Some(wanted) => {}
-            _ => return Err(StorageError::Conflict),
-        }
-        if current.is_none() {
-            // New keys take turns, so the count is exact. It is read from the row the table keeps
-            // for the module and the guild, so a new entry costs the same however many there are.
-            lock(&mut tx, module, guild).await?;
-            let usage = "SELECT COALESCE(
-                             (SELECT entries FROM module_kv_usage
-                              WHERE module = $1 AND guild_id = $2),
-                             0)";
-            let mut kept: i64 = sqlx::query_scalar(usage)
-                .bind(module.as_str())
-                .bind(guild)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(backend)?;
-            if usize::try_from(kept).unwrap_or(usize::MAX) >= MAX_ENTRIES {
-                // The entries that ran out but are not purged yet take room: they go first.
-                sqlx::query(
-                    "DELETE FROM module_kv WHERE ctid IN (
-                         SELECT ctid FROM module_kv
-                         WHERE module = $1 AND guild_id = $2 AND expires_at <= now()
-                         LIMIT 1000)",
-                )
-                .bind(module.as_str())
-                .bind(guild)
-                .execute(&mut *tx)
-                .await
-                .map_err(backend)?;
-                kept = sqlx::query_scalar(usage)
-                    .bind(module.as_str())
-                    .bind(guild)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(backend)?;
-            }
-            if usize::try_from(kept).unwrap_or(usize::MAX) >= MAX_ENTRIES {
-                return Err(StorageError::QuotaExceeded { limit: MAX_ENTRIES });
-            }
-        }
-        let seconds = ttl.map(|ttl| ttl.as_secs_f64().max(1.0));
-        let revision: i64 = sqlx::query_scalar(
-            "INSERT INTO module_kv (module, guild_id, key, value, revision, expires_at)
-             VALUES ($1, $2, $3, $4, nextval('module_kv_revisions'),
-                     CASE WHEN $5::float8 IS NULL THEN NULL
-                          ELSE now() + make_interval(secs => $5::float8) END)
-             ON CONFLICT (module, guild_id, key) DO UPDATE
-                SET value = EXCLUDED.value,
-                    revision = EXCLUDED.revision,
-                    expires_at = EXCLUDED.expires_at,
-                    updated_at = now()
-             RETURNING revision",
-        )
-        .bind(module.as_str())
-        .bind(guild)
-        .bind(key)
-        .bind(value)
-        .bind(seconds)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(backend)?;
-        tx.commit().await.map_err(backend)?;
-        Ok(revision)
+        let _turn = self.turns.take(module, guild).await;
+        self.put_once(module, guild, key, &value, ttl, expect, true)
+            .await?
+            .ok_or_else(|| backend("the turn of the module was not taken"))
     }
 
     async fn delete(
@@ -1194,6 +1261,46 @@ mod tests {
             10
         );
         assert!(db.turns.remembered() <= 2);
+    }
+
+    #[sqlx::test]
+    async fn new_keys_waiting_for_their_turn_hold_one_connection(pool: PgPool) {
+        Db::from_pool(pool.clone()).migrate().await.unwrap();
+        let small = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(3)
+            .acquire_timeout(Duration::from_secs(1))
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let db = Db::from_pool(small);
+        store(&db, "warn", 1).set("old", &0).await.unwrap();
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('warn' || ':' || '1', 0))")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let writers: Vec<_> = (0..10)
+            .map(|n| {
+                let writer = store(&db, "warn", 1);
+                tokio::spawn(async move { writer.set(&format!("new{n}"), &n).await })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // A key that is there needs no turn of the module, and the rest of the bot gets a
+        // connection.
+        store(&db, "warn", 1).set("old", &1).await.unwrap();
+        db.ping().await.unwrap();
+        holder.rollback().await.unwrap();
+        for writer in writers {
+            writer.await.unwrap().unwrap();
+        }
+        let usage: i64 = sqlx::query_scalar(
+            "SELECT entries FROM module_kv_usage WHERE module = 'warn' AND guild_id = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(usage, 11);
     }
 
     #[sqlx::test]
