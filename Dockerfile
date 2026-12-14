@@ -1,6 +1,6 @@
 # The image only wraps a binary that the release workflow has already built (one per
 # architecture, in context/amd64 and context/arm64), so nothing is compiled here.
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
