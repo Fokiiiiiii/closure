@@ -295,7 +295,7 @@ impl DiscordApi for TwilightApi {
         let flight = Flight::join(&self.lookups, channel);
         let mut asked = false;
         let answer = flight
-            .cell
+            .cell()
             .get_or_init(|| {
                 asked = true;
                 lookup("discord");
@@ -317,7 +317,8 @@ type LookupCell = Arc<OnceCell<Result<Option<GuildId>, DiscordError>>>;
 struct Flight<'a> {
     lookups: &'a Mutex<HashMap<ChannelId, LookupCell>>,
     channel: ChannelId,
-    cell: LookupCell,
+    /// Only `None` while the share is let go of.
+    cell: Option<LookupCell>,
 }
 
 impl<'a> Flight<'a> {
@@ -332,19 +333,27 @@ impl<'a> Flight<'a> {
         Self {
             lookups,
             channel,
-            cell,
+            cell: Some(cell),
         }
+    }
+
+    fn cell(&self) -> &OnceCell<Result<Option<GuildId>, DiscordError>> {
+        // Set from `join` until `drop`.
+        self.cell.as_deref().unwrap_or_else(|| unreachable!())
     }
 }
 
 impl Drop for Flight<'_> {
     fn drop(&mut self) {
         let mut lookups = self.lookups.lock().unwrap_or_else(PoisonError::into_inner);
-        // Joining happens under this lock, so no new share appears while this is decided: the list's own reference and this one are all that is left when nobody else waits.
-        if Arc::strong_count(&self.cell) <= 2
-            && lookups
-                .get(&self.channel)
-                .is_some_and(|listed| Arc::ptr_eq(listed, &self.cell))
+        // Shares are taken and let go of only under this lock, so the count cannot change while
+        // this is decided. Letting go of this one after the lock, as before, let two callers
+        // leaving together each see the other still there, and the lookup stayed listed for
+        // ever, a failed answer with it.
+        drop(self.cell.take());
+        if lookups
+            .get(&self.channel)
+            .is_some_and(|listed| Arc::strong_count(listed) == 1)
         {
             lookups.remove(&self.channel);
         }

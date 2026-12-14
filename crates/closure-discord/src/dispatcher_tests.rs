@@ -2970,10 +2970,7 @@ async fn how_a_job_went_is_told_to_whoever_keeps_it() {
         JobOutcome::Failed(_)
     ));
     // Not the job's fault: switched off, or no module of that name.
-    assert_eq!(
-        h.dispatcher.run_job(due_job("off")).await,
-        JobOutcome::Postponed
-    );
+    assert_eq!(h.dispatcher.run_job(due_job("off")).await, JobOutcome::Idle);
     assert_eq!(
         h.dispatcher.run_job(due_job("ghost")).await,
         JobOutcome::Gone
@@ -2994,7 +2991,7 @@ async fn a_job_of_a_module_that_could_not_be_loaded_waits_for_it() {
 
     assert_eq!(
         h.dispatcher.run_job(due_job("broken")).await,
-        JobOutcome::Postponed
+        JobOutcome::Idle
     );
     assert_eq!(
         h.dispatcher.run_job(due_job("ghost")).await,
@@ -3015,7 +3012,7 @@ async fn a_job_for_a_guild_that_is_not_allowed_waits_and_does_not_run() {
 
     assert_eq!(
         h.dispatcher.run_job(due_job("warn")).await,
-        JobOutcome::Postponed
+        JobOutcome::Idle
     );
     assert_eq!(module.log(), ["load"]);
 }

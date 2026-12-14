@@ -730,6 +730,30 @@ async fn lookups_of_one_channel_at_the_same_time_make_one_request() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn callers_leaving_a_lookup_together_leave_nothing_listed() {
+    let discord = FakeDiscord::start(vec![(200, r#"{"id":"100","type":0,"guild_id":"10"}"#)]).await;
+    let api = Arc::new(discord.api());
+    for channel in 1..=200 {
+        let start = Arc::new(tokio::sync::Barrier::new(16));
+        let lookups: Vec<_> = (0..16)
+            .map(|_| {
+                let api = Arc::clone(&api);
+                let start = Arc::clone(&start);
+                tokio::spawn(async move {
+                    start.wait().await;
+                    api.channel_guild(Id::new(channel)).await
+                })
+            })
+            .collect();
+        for lookup in lookups {
+            assert_eq!(lookup.await.unwrap(), Ok(Some(Id::new(10))));
+        }
+        // Every caller has let go once its lookup returned.
+        assert_eq!(api.lookups_in_flight(), 0, "channel {channel}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_lookup_is_shared_by_those_waiting_and_not_remembered() {
     let discord = FakeDiscord::start(vec![
         (404, r#"{"code":10003,"message":"Unknown Channel"}"#),

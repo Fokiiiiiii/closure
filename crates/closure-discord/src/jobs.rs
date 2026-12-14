@@ -20,6 +20,9 @@ const BATCH: usize = 50;
 const LEASE: Duration = Duration::from_secs(300);
 /// How long a job that could not be run for no fault of its own waits.
 const POSTPONE: Duration = Duration::from_secs(30);
+/// How long a job that nobody wants now waits (see [`JobOutcome::Idle`]): a job of a module that
+/// is switched on again runs at most this late.
+const IDLE: Duration = Duration::from_secs(300);
 
 /// Takes due jobs and runs them until `stop` is cancelled. Each runs as its own task, at most [`BATCH`] at once; a job is claimed only when there is room, so its lease does not run while it waits. On cancel, jobs in flight finish and are reported first.
 pub async fn run_jobs(
@@ -113,6 +116,7 @@ async fn run_one(backend: &dyn SchedulerBackend, dispatcher: &Dispatcher, job: S
         JobOutcome::Done => "done",
         JobOutcome::Failed(_) => "failed",
         JobOutcome::Postponed => "postponed",
+        JobOutcome::Idle => "idle",
         JobOutcome::Gone => "gone",
         JobOutcome::Dropped => "dropped",
     })
@@ -124,6 +128,7 @@ async fn run_one(backend: &dyn SchedulerBackend, dispatcher: &Dispatcher, job: S
             backend.retry(id, token, backoff(attempt), &error).await
         }
         JobOutcome::Postponed => backend.postpone(id, token, POSTPONE).await,
+        JobOutcome::Idle => backend.postpone(id, token, IDLE).await,
         JobOutcome::Gone => {
             tracing::warn!(%module, job = %name, "a scheduled job belongs to a module that is gone; it is dropped");
             backend.discard(id, token).await

@@ -159,8 +159,13 @@ pub enum JobOutcome {
     Done,
     /// The module failed, panicked or timed out: try again later.
     Failed(String),
-    /// Nobody could run it for a reason that is not the job's (module switched off or paused, queue full, bot stopping): try again later, without counting.
+    /// Nobody could run it for a reason that is not the job's (module paused, queue full, bot stopping): try again later, without counting.
     Postponed,
+    /// Nobody wants it now, and not for a while: the module is switched off in the guild, the bot
+    /// is not in it, the guild is not allowed or the module could not be loaded. Kept, and tried
+    /// again much later than a postponed job, so the jobs of guilds the bot left do not take turns
+    /// with the live ones every few seconds for ever.
+    Idle,
     /// The module does not exist any more: the job can never run.
     Gone,
     /// The module said it cannot handle this job (`Flow::Stop`), for example a newer version lacks the handler: it is not tried again, and a repeating one stops.
@@ -1578,15 +1583,22 @@ async fn handle_job(
         .is_some_and(|allowed| !allowed.contains(&guild))
     {
         tracing::warn!(module = %job.module, job = %job.name, %guild, "a scheduled job is for a guild that is not allowed; it waits");
-        return JobOutcome::Postponed;
+        return JobOutcome::Idle;
     }
     let Some(module) = shared.registry.get(&job.module) else {
         if shared.config.unavailable_modules.contains(&job.module) {
             tracing::warn!(module = %job.module, job = %job.name, %guild, "a scheduled job is for a module that could not be loaded; it waits");
-            return JobOutcome::Postponed;
+            return JobOutcome::Idle;
         }
         return JobOutcome::Gone;
     };
+    if shared
+        .settings
+        .module(guild, &job.module)
+        .is_none_or(|settings| !settings.enabled)
+    {
+        return JobOutcome::Idle;
+    }
     match call_module(shared, guild, state, Arc::clone(module), event, None, None).await {
         Verdict::Done(Flow::Stop) => JobOutcome::Dropped,
         Verdict::Done(_) => JobOutcome::Done,
