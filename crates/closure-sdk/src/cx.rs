@@ -720,6 +720,13 @@ impl JobCx {
         &self.job.name
     }
 
+    /// The job's own id, the same on every try: a handler that must not do its work twice keys
+    /// what it remembers on it.
+    #[must_use]
+    pub fn id(&self) -> i64 {
+        self.job.id
+    }
+
     /// Which try this is: 1 the first time. A job runs again if the handler fails (or the bot
     /// stopped meanwhile), so a handler has to be safe to run twice.
     #[must_use]
