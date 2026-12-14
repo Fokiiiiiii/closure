@@ -9,7 +9,9 @@ Sends the posts scheduled in the dashboard when their time comes.
 
 - `send_messages`
 - `respond_to_interactions`
+- `storage`
 - `schedule`
+- `read_messages`
 
 ## Permissions
 
