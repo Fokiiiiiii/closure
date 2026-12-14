@@ -416,11 +416,17 @@ mod tests {
     #[tokio::test]
     async fn deadline_is_observed() {
         let pool = Pool::new(1, 1).unwrap();
-        let runtime = Arc::new(FakeRuntime::new(|_, _, budget| {
-            while Instant::now() < budget.deadline {
-                std::thread::yield_now();
+        // The script outlives its deadline until the test has its answer: the call must end at the
+        // deadline, not when the script gives up, however slow the runner is.
+        let returned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate = Arc::clone(&returned);
+        let runtime = Arc::new(FakeRuntime::new(move |_, _, _| {
+            let started = Instant::now();
+            while !gate.load(std::sync::atomic::Ordering::SeqCst)
+                && started.elapsed() < Duration::from_secs(10)
+            {
+                std::thread::sleep(Duration::from_millis(1));
             }
-            std::thread::sleep(Duration::from_millis(5));
             Err("interrupted".into())
         }));
         let limits = Limits {
@@ -428,12 +434,13 @@ mod tests {
             ..Limits::default()
         };
         let start = Instant::now();
-        assert!(
-            pool.call(runtime, Arc::new(Host), Value::Null, limits)
-                .await
-                .is_err()
-        );
-        assert!(start.elapsed() < Duration::from_secs(1));
+        let result = pool
+            .call(runtime, Arc::new(Host), Value::Null, limits)
+            .await;
+        let elapsed = start.elapsed();
+        returned.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(result, Err(CallError::Runtime(_))), "{result:?}");
+        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
         assert_eq!(pool.status().recent_failures, 1);
     }
 
@@ -466,32 +473,64 @@ mod tests {
         assert!(breaker.record_failure());
     }
 
+    /// Waits until the pool's one worker has finished whatever it was running.
+    fn wait_until_idle(pool: &Pool) {
+        let (done_tx, done_rx) = mpsc::channel();
+        pool.queue
+            .send(Box::new(move || {
+                let _ = done_tx.send(());
+            }))
+            .unwrap();
+        done_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
     #[tokio::test]
     async fn disabled_pool_refuses_further_calls() {
         let pool = Pool::new(1, 1).unwrap();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // The script runs until the test has seen its call time out, so the call never ends in the
+        // script's own error (which is the guild's failure, not the pool's), however slow the
+        // runner is.
+        let returned = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let counted = Arc::clone(&calls);
-        let runtime: Arc<dyn ScriptRuntime> = Arc::new(FakeRuntime::new(move |_, _, budget| {
+        let gate = Arc::clone(&returned);
+        let runtime: Arc<dyn ScriptRuntime> = Arc::new(FakeRuntime::new(move |_, _, _| {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            while Instant::now() < budget.deadline {
-                std::thread::yield_now();
+            let started = Instant::now();
+            while !gate.load(std::sync::atomic::Ordering::SeqCst)
+                && started.elapsed() < Duration::from_secs(10)
+            {
+                std::thread::sleep(Duration::from_millis(1));
             }
-            std::thread::sleep(Duration::from_millis(5));
             Err("interrupted".into())
         }));
         let limits = Limits {
             wall_ms: 10,
             ..Limits::default()
         };
-        for _ in 0..6 {
-            assert!(
-                pool.call(Arc::clone(&runtime), Arc::new(Host), Value::Null, limits)
-                    .await
-                    .is_err()
-            );
+        for _ in 0..5 {
+            returned.store(false, std::sync::atomic::Ordering::SeqCst);
+            let result = pool
+                .call(Arc::clone(&runtime), Arc::new(Host), Value::Null, limits)
+                .await;
+            returned.store(true, std::sync::atomic::Ordering::SeqCst);
+            // A worker still busy with the last call would turn the next one into a full queue,
+            // which is not a failure of the pool.
+            wait_until_idle(&pool);
+            assert!(matches!(result, Err(CallError::Runtime(_))), "{result:?}");
         }
         assert!(pool.status().disabled);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 5);
+
+        let before = calls.load(std::sync::atomic::Ordering::SeqCst);
+        let refused = pool
+            .call(Arc::clone(&runtime), Arc::new(Host), Value::Null, limits)
+            .await;
+        wait_until_idle(&pool);
+        assert!(
+            matches!(&refused, Err(CallError::Runtime(error)) if error == "script is disabled"),
+            "{refused:?}"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before);
     }
 
     #[tokio::test]
