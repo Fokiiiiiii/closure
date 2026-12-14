@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use closure_core::action::{Action, Outcome};
+use closure_core::error::DiscordError;
 use closure_core::event::{Event, EventKind, UserId};
 use closure_core::module::EventContext;
 use closure_core::permission::{Actor, PermissionKey};
@@ -170,7 +171,13 @@ async fn holds_follow_permission(
     owner: Option<UserId>,
     roles: &[Role],
 ) -> Option<bool> {
-    let member = ctx.api.get_member(ctx.guild_id, moderator).await.ok()?;
+    let member = match ctx.api.get_member(ctx.guild_id, moderator).await {
+        Ok(member) => member,
+        // A moderator who left holds no permission here: the follow is dropped, rather than
+        // asked about again at every move of the member.
+        Err(DiscordError::NotFound) => return Some(false),
+        Err(_) => return None,
+    };
     // Discord's Administrator permission comes from the member's roles and from @everyone.
     let everyone = roles
         .iter()

@@ -365,3 +365,31 @@ async fn an_administrator_keeps_the_follow_they_made() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn a_moderator_who_left_the_server_stops_following_and_is_not_asked_about_again() {
+    let harness = harness();
+    harness.invoke(runs("add", Some(MEMBER))).await.unwrap();
+    harness
+        .api()
+        .set_not_a_member(GuildId::new(1), UserId::new(MODERATOR));
+    harness
+        .emit(voice(MEMBER, false, None, Some(LOBBY)))
+        .await
+        .unwrap();
+    assert!(told(&harness).is_empty());
+    let followers = harness
+        .store()
+        .set_sample(&crate::followers_of(MEMBER), 10)
+        .await
+        .unwrap();
+    assert!(followers.is_empty(), "{followers:?}");
+
+    let asked = harness.actions().len();
+    harness.advance(Duration::from_secs(11));
+    harness
+        .emit(voice(MEMBER, false, Some(LOBBY), Some(ROOM)))
+        .await
+        .unwrap();
+    assert_eq!(harness.actions().len(), asked, "nobody left to ask about");
+}
