@@ -76,17 +76,50 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.99.1
+      # Each job keeps a cache of its own. With one key shared with clippy, the clippy job (which
+      # finishes first) saved its check-only artifacts and this job could never save its own, so
+      # every run compiled all the dependencies again.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-linux
+          shared-key: ci-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --locked
-      # The build with the plugins built in: their modules must register cleanly.
-      - run: cargo test -p closure --locked --features plugins
-      # The WebAssembly runtime is opt-in, so the default run above does not exercise it.
-      - run: cargo test -p closure -p closure-script --locked --features closure/script-wasm
       # The generated references must match the modules; the check builds the app crate too.
       - run: cargo run --locked -p closure-xtask -- docs --check
+
+  # The optional builds run beside the default one rather than after it.
+  test-features:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/closure_test
+    services:
+      postgres:
+        image: postgres:17@sha256:31ba9c94a03ada9988f2bb493a22a75eef3a185884533e5cdbcd498ea835b08f
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: closure_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-test-features
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The build with the plugins built in: their modules must register cleanly.
+      - run: cargo test -p closure --locked --features plugins
+      # The WebAssembly runtime is opt-in, so the default run does not exercise it.
+      - run: cargo test -p closure -p closure-script --locked --features closure/script-wasm
 
   deny:
     runs-on: ubuntu-latest
