@@ -47,7 +47,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-linux
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Wasmtime is not in the default build; it must keep compiling cleanly.
       - run: cargo clippy -p closure -p closure-script --all-targets --locked --features closure/script-wasm -- -D warnings
@@ -82,7 +82,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true
       - run: cargo test --workspace --locked
       # The generated references must match the modules; the check builds the app crate too.
       - run: cargo run --locked -p closure-xtask -- docs --check
@@ -115,7 +115,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-test-features
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true
       # The build with the plugins built in: their modules must register cleanly.
       - run: cargo test -p closure --locked --features plugins
       # The WebAssembly runtime is opt-in, so the default run does not exercise it.
