@@ -194,7 +194,9 @@ impl SchedulerBackend for Db {
             id
         } else {
             let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM scheduled_jobs WHERE module = $1 AND guild_id = $2",
+                // Jobs given up on are kept for a while to be read, but they no longer take room.
+                "SELECT count(*) FROM scheduled_jobs
+                 WHERE module = $1 AND guild_id = $2 AND state = 'pending'",
             )
             .bind(job.module.as_str())
             .bind(guild)
@@ -253,11 +255,14 @@ impl SchedulerBackend for Db {
         lease: Duration,
     ) -> Result<Vec<ScheduledJob>, ScheduleError> {
         // A job taken over and over without ever being reported is given up on; its old hand-out is void.
+        // Only a due job was ever handed out, so `run_at <= now()` changes nothing but lets the due
+        // index answer: without it every poll read the whole table.
         sqlx::query(
             "UPDATE scheduled_jobs
              SET state = 'failed', last_error = 'taken too many times without an answer',
                  updated_at = now(), claim_token = 0
-             WHERE state = 'pending' AND attempts >= $1 AND leased_until <= now()",
+             WHERE state = 'pending' AND run_at <= now() AND attempts >= $1
+               AND leased_until <= now()",
         )
         .bind(i32::try_from(MAX_ATTEMPTS).unwrap_or(i32::MAX))
         .execute(&self.pool)
@@ -851,6 +856,60 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!((taken, ids.len()), (40, 40));
+    }
+
+    #[sqlx::test]
+    async fn jobs_given_up_on_take_no_room_in_the_quota(pool: PgPool) {
+        let db = database(pool).await;
+        sqlx::query(
+            "INSERT INTO scheduled_jobs (module, guild_id, name, payload, run_at, planned_at, state)
+             SELECT 'warn', 1, 'x', '1', now(), now(), 'failed' FROM generate_series(1, $1)",
+        )
+        .bind(i64::try_from(MAX_JOBS).unwrap())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        scheduler(&db, "warn", 1)
+            .job("x", &1)
+            .unwrap()
+            .after(Duration::from_secs(5))
+            .await
+            .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn a_due_job_taken_too_often_is_given_up_on_and_a_future_one_is_not(pool: PgPool) {
+        let db = database(pool).await;
+        sqlx::query(
+            "INSERT INTO scheduled_jobs
+                 (module, guild_id, name, payload, run_at, planned_at, attempts, leased_until)
+             VALUES ('warn', 1, 'due', '1', now() - interval '1 minute', now(), $1,
+                     now() - interval '1 second'),
+                    ('warn', 1, 'later', '1', now() + interval '1 day', now(), $1,
+                     now() - interval '1 second')",
+        )
+        .bind(i32::try_from(MAX_ATTEMPTS).unwrap())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert!(
+            db.claim_due(10, Duration::from_secs(30))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let states: Vec<(String, String)> =
+            sqlx::query_as("SELECT name, state FROM scheduled_jobs ORDER BY name")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            states,
+            [
+                ("due".to_owned(), "failed".to_owned()),
+                ("later".to_owned(), "pending".to_owned())
+            ]
+        );
     }
 
     #[sqlx::test]

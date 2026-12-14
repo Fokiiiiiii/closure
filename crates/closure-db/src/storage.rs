@@ -28,7 +28,7 @@ fn subject_id(subject: u64) -> Result<i64, StorageError> {
         .map_err(|_| StorageError::InvalidCounter("the subject does not fit 63 bits".into()))
 }
 
-/// How many minute rows one purge statement deletes, and how long a purge keeps going.
+/// How many rows one purge statement deletes, and how long a purge keeps going.
 const PURGE_BATCH: i64 = 10_000;
 const PURGE_BUDGET: Duration = Duration::from_secs(5);
 
@@ -861,17 +861,39 @@ impl StorageBackend for Db {
 }
 
 impl Db {
+    /// Each purge runs even when one before it failed, so one table that cannot be cleaned does not
+    /// leave the others to grow; the first error is returned after all of them were tried.
     pub async fn purge_module_storage(&self) -> Result<(u64, u64), DbError> {
-        let entries = sqlx::query("DELETE FROM module_kv WHERE expires_at <= now()")
-            .execute(&self.pool)
-            .await?
-            .rows_affected();
+        let entries = self.purge_expired_entries().await;
         let routes = sqlx::query("DELETE FROM dm_component_routes WHERE expires_at <= now()")
             .execute(&self.pool)
+            .await
+            .map(|done| done.rows_affected())
+            .map_err(DbError::from);
+        let minutes = self.purge_counter_minutes().await;
+        Ok((entries? + routes?, minutes?))
+    }
+
+    /// Deletes the expired entries in batches, for a bounded time, like the minute history below: one
+    /// statement over a large backlog held the locks of every expired key until the timeout cancelled it.
+    async fn purge_expired_entries(&self) -> Result<u64, DbError> {
+        let started = std::time::Instant::now();
+        let mut deleted = 0;
+        while started.elapsed() < PURGE_BUDGET {
+            let batch = sqlx::query(
+                "DELETE FROM module_kv WHERE ctid IN (
+                     SELECT ctid FROM module_kv WHERE expires_at <= now() LIMIT $1)",
+            )
+            .bind(PURGE_BATCH)
+            .execute(&self.pool)
             .await?
             .rows_affected();
-        let minutes = self.purge_counter_minutes().await?;
-        Ok((entries + routes, minutes))
+            deleted += batch;
+            if batch < u64::try_from(PURGE_BATCH).unwrap_or(u64::MAX) {
+                break;
+            }
+        }
+        Ok(deleted)
     }
 
     /// Deletes the per-minute history past the widest window in batches, for a bounded time: a backlog of
@@ -1355,6 +1377,30 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[sqlx::test]
+    async fn a_backlog_of_expired_entries_is_purged_in_batches_and_counted_out(pool: PgPool) {
+        let db = Db::from_pool(pool);
+        db.migrate().await.unwrap();
+        // More than one batch, over two guilds, beside entries that are still live.
+        sqlx::query(
+            "INSERT INTO module_kv (module, guild_id, key, value, revision, expires_at)
+             SELECT 'warn', 1 + g % 2, 'old' || g, '1'::jsonb, 1, now() - interval '1 minute'
+             FROM generate_series(1, 10005) AS g
+             UNION ALL
+             SELECT 'warn', 1, 'live' || g, '1'::jsonb, 1, NULL FROM generate_series(1, 3) AS g",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(db.purge_module_storage().await.unwrap().0, 10_005);
+        let usage: Vec<(i64, i64)> =
+            sqlx::query_as("SELECT guild_id, entries FROM module_kv_usage ORDER BY guild_id")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(usage, [(1, 3), (2, 0)]);
     }
 
     #[sqlx::test]
