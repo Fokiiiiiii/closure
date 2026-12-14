@@ -94,6 +94,10 @@ pub struct DispatcherConfig {
     pub gateway_latency: Arc<GatewayLatency>,
     /// The guilds whose scheduled jobs may run; `None` runs them for every guild. Set when `ALLOWED_GUILDS` is in use.
     pub allowed_guilds: Option<Arc<HashSet<GuildId>>>,
+    /// Modules that exist but could not be loaded this time (a script that failed to load or
+    /// register). Their jobs wait for them to come back instead of being dropped as a module's
+    /// that is gone.
+    pub unavailable_modules: Arc<HashSet<ModuleId>>,
     /// Host-encrypted integration secrets, absent when the host master key is unset.
     pub integration_secrets: Option<Arc<IntegrationSecretService>>,
     /// A validated public Dashboard origin used only to create token-free deep links.
@@ -112,6 +116,7 @@ impl Default for DispatcherConfig {
             bot_id: None,
             gateway_latency: Arc::default(),
             allowed_guilds: None,
+            unavailable_modules: Arc::default(),
             integration_secrets: None,
             dashboard_base_url: None,
             dynamic_command_changes: None,
@@ -1576,6 +1581,10 @@ async fn handle_job(
         return JobOutcome::Postponed;
     }
     let Some(module) = shared.registry.get(&job.module) else {
+        if shared.config.unavailable_modules.contains(&job.module) {
+            tracing::warn!(module = %job.module, job = %job.name, %guild, "a scheduled job is for a module that could not be loaded; it waits");
+            return JobOutcome::Postponed;
+        }
         return JobOutcome::Gone;
     };
     match call_module(shared, guild, state, Arc::clone(module), event, None, None).await {

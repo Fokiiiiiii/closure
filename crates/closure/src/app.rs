@@ -402,12 +402,13 @@ impl closure_api::GuildDirectory for CachedDirectory {
             {
                 return Some(count);
             }
-            let mut counts = self.counts.lock().await;
-            if let Some((at, count)) = counts.get(&id)
+            if let Some((at, count)) = self.counts.lock().await.get(&id)
                 && at.elapsed() < Duration::from_secs(60)
             {
                 return *count;
             }
+            // Not under the lock: one slow or rate-limited answer from Discord would hold up the
+            // counts of every other guild.
             let count = match self.http.guild(id).with_counts(true).await {
                 Ok(response) => response
                     .model()
@@ -416,7 +417,10 @@ impl closure_api::GuildDirectory for CachedDirectory {
                     .and_then(|guild| guild.approximate_member_count),
                 Err(_) => None,
             };
-            counts.insert(id, (std::time::Instant::now(), count));
+            self.counts
+                .lock()
+                .await
+                .insert(id, (std::time::Instant::now(), count));
             count
         })
     }
@@ -547,6 +551,8 @@ struct Core {
     registry: Arc<ModuleRegistry>,
     translator: Arc<dyn Translator>,
     store: Arc<SettingsStore>,
+    /// Modules that could not be loaded this time; their settings and jobs are kept for them.
+    unavailable: Arc<HashSet<closure_core::module::ModuleId>>,
 }
 
 fn build_core(
@@ -613,7 +619,7 @@ fn build_core(
     catalogs.add_registry(&registry)?;
     let mut compiler = ConfigCompiler::new(Arc::clone(&registry))
         .context("a module's configuration schema is unusable")?
-        .with_unavailable_modules(unavailable);
+        .with_unavailable_modules(unavailable.clone());
     if let Some(path) = bot_config {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read the bot configuration {}", path.display()))?;
@@ -628,6 +634,7 @@ fn build_core(
         registry,
         translator: Arc::new(catalogs.build()),
         store,
+        unavailable: Arc::new(unavailable),
     })
 }
 
@@ -1127,6 +1134,7 @@ async fn serve(
                     bot_id: Some(Id::new(args.application_id.get())),
                     gateway_latency: Arc::clone(&latency),
                     allowed_guilds: allowed.clone().map(Arc::new),
+                    unavailable_modules: Arc::clone(&core.unavailable),
                     integration_secrets: integration_secrets.clone(),
                     dashboard_base_url: dashboard_base_url.clone(),
                     dynamic_command_changes: dynamic_command_changes.clone(),
@@ -1166,16 +1174,29 @@ async fn serve(
     started.changes_task = Some(tokio::spawn(forward_config_changes(
         Arc::clone(&config_changes),
         move |guild_id| {
-            let sync_queued = command_sync_requests.as_ref().is_none_or(|requests| {
-                requests
-                    .try_send(DynamicCommandSyncRequest {
-                        guild_id,
-                        reply: None,
-                        attempt: 0,
-                    })
-                    .is_ok()
-            });
-            dispatch_changes.try_dispatch(ModuleEvent::ConfigChanged { guild_id }) && sync_queued
+            // Only the modules' notice is retried. The command sync is asked for once, after it:
+            // retrying the two as one told the modules again and again while the sync queue was
+            // full, as it is at every start with more guilds than it holds.
+            if !dispatch_changes.try_dispatch(ModuleEvent::ConfigChanged { guild_id }) {
+                return false;
+            }
+            if let Some(requests) = command_sync_requests.as_ref() {
+                let request = DynamicCommandSyncRequest {
+                    guild_id,
+                    reply: None,
+                    attempt: 0,
+                };
+                if let Err(tokio::sync::mpsc::error::TrySendError::Full(request)) =
+                    requests.try_send(request)
+                {
+                    let requests = requests.clone();
+                    tokio::spawn(async move {
+                        // Fails only when the sync worker has stopped, at shutdown.
+                        let _ = requests.send(request).await;
+                    });
+                }
+            }
+            true
         },
         shutdown.clone(),
     )));
@@ -1655,6 +1676,13 @@ mod tests {
                 .get(&ModuleId::new("bad-command").unwrap())
                 .is_none()
         );
+        // Both are kept for: their jobs wait instead of being dropped.
+        for id in ["broken", "bad-command"] {
+            assert!(
+                core.unavailable.contains(&ModuleId::new(id).unwrap()),
+                "{id}"
+            );
+        }
         assert!(build_commands(&core.registry, core.translator.as_ref()).is_ok());
         let guild = core
             .store

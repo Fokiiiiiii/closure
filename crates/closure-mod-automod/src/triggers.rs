@@ -459,27 +459,35 @@ pub fn contains_word(text: &str, word: &str, whole: bool) -> bool {
 
 /// Whether the letters of `word` come in `text` in order, each at most `gap` characters after the
 /// one before (`b.a.d` holds `bad` with a gap of 1).
+///
+/// One pass over the text for each letter: a member's message is checked against every listed word,
+/// so the cost must not grow with the square of its length.
 pub fn loose_contains(text: &str, word: &str, gap: usize) -> bool {
     let text: Vec<char> = text.chars().collect();
     let mut letters = word.chars();
     let Some(first) = letters.next() else {
         return false;
     };
-    // The places in the text where the letters so far can end.
-    let mut ends: Vec<usize> = (0..text.len()).filter(|at| text[*at] == first).collect();
+    // Whether the letters so far can end at each place of the text.
+    let mut ends: Vec<bool> = text.iter().map(|found| *found == first).collect();
+    let mut next = vec![false; text.len()];
     for letter in letters {
-        let mut next = Vec::new();
+        let mut any = false;
+        // The last place before this one where the letters so far end; the nearest is the best.
+        let mut last: Option<usize> = None;
         for (at, found) in text.iter().enumerate() {
-            if *found == letter && ends.iter().any(|end| *end < at && at <= end + gap + 1) {
-                next.push(at);
+            next[at] = *found == letter && last.is_some_and(|end| at <= end + gap + 1);
+            any |= next[at];
+            if ends[at] {
+                last = Some(at);
             }
         }
-        if next.is_empty() {
+        if !any {
             return false;
         }
-        ends = next;
+        std::mem::swap(&mut ends, &mut next);
     }
-    !ends.is_empty()
+    ends.contains(&true)
 }
 
 /// The links of a text. Without `only_real`, a bare `example.org` counts too.
@@ -576,4 +584,57 @@ pub fn wide(count: usize) -> u64 {
 
 pub fn window_text(ctx: &EventContext, window: std::time::Duration) -> String {
     duration::format_in(ctx, ctx.locale, window)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loose_contains;
+
+    /// The search by every pair of places that `loose_contains` replaced.
+    fn by_every_pair(text: &str, word: &str, gap: usize) -> bool {
+        let text: Vec<char> = text.chars().collect();
+        let mut letters = word.chars();
+        let Some(first) = letters.next() else {
+            return false;
+        };
+        let mut ends: Vec<usize> = (0..text.len()).filter(|at| text[*at] == first).collect();
+        for letter in letters {
+            ends = (0..text.len())
+                .filter(|at| {
+                    text[*at] == letter && ends.iter().any(|end| *end < *at && *at <= end + gap + 1)
+                })
+                .collect();
+        }
+        !ends.is_empty()
+    }
+
+    #[test]
+    fn loose_matching_agrees_with_the_search_by_every_pair() {
+        let mut seed: u64 = 0x5eed;
+        let mut next = move |below: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from((seed >> 33) % below).unwrap()
+        };
+        let alphabet = ['a', 'b', '.', 'é'];
+        for _ in 0..5_000 {
+            let text: String = (0..next(24)).map(|_| alphabet[next(4)]).collect();
+            let word: String = (0..next(5)).map(|_| alphabet[next(4)]).collect();
+            let gap = next(4) + 1;
+            assert_eq!(
+                loose_contains(&text, &word, gap),
+                by_every_pair(&text, &word, gap),
+                "{text:?} {word:?} {gap}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_message_against_a_long_word_is_one_pass_per_letter() {
+        // With every place a possible end, the search by every pair took seconds on this.
+        let text = "a".repeat(50_000);
+        assert!(loose_contains(&text, &"a".repeat(100), 1));
+        assert!(!loose_contains(&text, &format!("{}b", "a".repeat(99)), 8));
+    }
 }
