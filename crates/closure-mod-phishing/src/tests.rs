@@ -158,3 +158,39 @@ async fn a_link_far_into_a_long_message_is_checked_and_a_service_that_is_down_is
     );
     assert!(!removed(&harness));
 }
+
+/// A service that takes a while to answer, and counts the questions.
+struct Slow(AtomicUsize);
+
+#[async_trait]
+impl LinkChecker for Slow {
+    async fn check(&self, _text: &str) -> Result<LinkVerdict, String> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        Ok(LinkVerdict::Unsafe("PHISHING".into()))
+    }
+}
+
+#[tokio::test]
+async fn a_link_posted_by_many_at_once_is_asked_about_once() {
+    let slow = Arc::new(Slow(AtomicUsize::new(0)));
+    let state = Arc::new(crate::State {
+        checker: slow.clone(),
+        seen: std::sync::Mutex::new(std::collections::HashMap::new()),
+        down_until: std::sync::Mutex::new(None),
+        asking: std::sync::Mutex::new(std::collections::HashMap::new()),
+    });
+    let mut all = tokio::task::JoinSet::new();
+    for _ in 0..20 {
+        let state = Arc::clone(&state);
+        all.spawn(async move { state.threat("https://evil.example/x").await });
+    }
+    while let Some(answer) = all.join_next().await {
+        assert_eq!(answer.unwrap().as_deref(), Some("PHISHING"));
+    }
+    assert_eq!(slow.0.load(Ordering::Relaxed), 1);
+    assert!(
+        state.asking.lock().unwrap().is_empty(),
+        "nothing is left under way"
+    );
+}

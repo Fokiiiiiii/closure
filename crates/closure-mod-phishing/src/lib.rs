@@ -50,16 +50,45 @@ struct Config {
 /// the same link in several channels.
 const BAN_CLEANUP_SECONDS: u32 = 3600;
 
+/// The answer of one check: `None` when the service did not answer.
+type Answer = Option<Option<String>>;
+
 struct State {
     checker: Arc<dyn LinkChecker>,
     seen: Mutex<HashMap<String, (Instant, Option<String>)>>,
     down_until: Mutex<Option<Instant>>,
+    /// The checks under way: a link posted by many at once, as in a raid, is asked about once and
+    /// the others wait for that answer, so the service is not flooded into failing.
+    asking: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Answer>>>>,
 }
 
 impl State {
     /// The kind of threat the service named, if it flagged the links; `None` for safe links and
     /// for a service that did not answer.
     async fn threat(&self, question: &str) -> Option<String> {
+        let cell = Arc::clone(
+            self.asking
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(question.to_owned())
+                .or_default(),
+        );
+        let answer = cell.get_or_init(|| self.ask(question)).await.clone();
+        let mut asking = self
+            .asking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if asking
+            .get(question)
+            .is_some_and(|under_way| Arc::ptr_eq(under_way, &cell))
+        {
+            asking.remove(question);
+        }
+        answer.flatten()
+    }
+
+    /// One question to the service, or its answer of the last minutes.
+    async fn ask(&self, question: &str) -> Answer {
         let now = Instant::now();
         if let Some((at, kind)) = self
             .seen
@@ -68,7 +97,7 @@ impl State {
             .get(question)
             && now.duration_since(*at) < REMEMBER
         {
-            return kind.clone();
+            return Some(kind.clone());
         }
         if self
             .down_until
@@ -101,7 +130,7 @@ impl State {
             seen.retain(|_, (at, _)| *at > cut);
         }
         seen.insert(question.to_owned(), (now, kind.clone()));
-        kind
+        Some(kind)
     }
 }
 
@@ -210,6 +239,7 @@ pub fn builder(checker: Arc<dyn LinkChecker>) -> Result<ModuleBuilder, CoreError
         checker,
         seen: Mutex::new(HashMap::new()),
         down_until: Mutex::new(None),
+        asking: Mutex::new(HashMap::new()),
     });
     let schema = json!({
         "type": "object",
