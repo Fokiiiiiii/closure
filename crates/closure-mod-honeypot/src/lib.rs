@@ -226,11 +226,23 @@ async fn exempt(ctx: &EventContext, config: &Config, message: &MessageInfo) -> b
     if ctx.permissions().level_of(&actor) >= Level::MODERATOR {
         return true;
     }
-    match ctx.api.get_guild(ctx.guild_id).await {
-        Ok(guild) if guild.owner_id == author => return true,
-        Ok(_) => {}
-        // Not knowing who the owner is, nobody is punished.
-        Err(_) => return true,
+    // The host usually knows the owner already: asking Discord for every post of a raid would
+    // spend the guild's rate limit, and a refused ask spares the poster.
+    let owner = match ctx.api.guild_owner().await {
+        Ok(Some(owner)) => owner,
+        _ => match ctx.api.get_guild(ctx.guild_id).await {
+            Ok(guild) => guild.owner_id,
+            // Not knowing who the owner is, nobody is punished.
+            Err(_) => return true,
+        },
+    };
+    if owner == author {
+        return true;
+    }
+    // Without a role, no role of Discord's can make the poster staff: a raider's fresh account
+    // needs no list of the guild's roles.
+    if message.author_roles.is_empty() {
+        return false;
     }
     match ctx
         .api

@@ -242,3 +242,37 @@ async fn a_punishment_left_half_done_is_looked_at_again_when_the_server_comes_up
     assert!(harness.run_due_jobs().await.iter().all(Result::is_ok));
     assert!(count(&harness, |action| matches!(action, Action::ListBans { .. })) >= 1);
 }
+
+#[tokio::test]
+async fn a_raider_without_roles_is_banned_without_asking_discord_who_owns_the_guild_or_its_roles() {
+    let harness = harness(&config(&json!({})));
+    // The command leaves the host knowing who owns the server.
+    trap(&harness).await;
+    for raider in 100..120 {
+        harness
+            .message(Message::new(raider, TRAP).content("free nitro"))
+            .await
+            .unwrap();
+    }
+    assert_eq!(bans(&harness), 20);
+    assert_eq!(
+        count(&harness, |a| matches!(
+            a,
+            Action::GetGuild { .. } | Action::ListRoles { .. }
+        )),
+        0
+    );
+}
+
+#[tokio::test]
+async fn the_owner_the_host_knows_is_not_punished() {
+    let harness = harness(&config(&json!({})));
+    trap(&harness).await;
+    // Set after the command, which leaves somebody else owning the server.
+    harness.api().set_owner(Id::new(GUILD), Id::new(SPAMMER));
+    harness
+        .message(Message::new(SPAMMER, TRAP).content("testing"))
+        .await
+        .unwrap();
+    assert_eq!(bans(&harness), 0);
+}
