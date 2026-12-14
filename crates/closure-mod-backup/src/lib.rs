@@ -558,13 +558,22 @@ async fn rebase(
 }
 
 /// Writes down what the restore has made, so that a stop in the middle does not make it twice.
+///
+/// It also keeps the lock: a restore of a large server, slowed by Discord's limits on creating
+/// roles and channels, can outlast [`LOCK_FOR`], and a second restore let in then would make the
+/// same roles and channels again.
 async fn remember(ctx: &EventContext, done: &Restored) -> Result<(), ModuleError> {
     let progress = Progress {
         roles: done.made_roles.clone(),
         channels: done.made_channels.clone(),
     };
-    ctx.store()
+    let store = ctx.store();
+    store
         .set(PROGRESS, &progress)
+        .await
+        .map_err(|e| stored(&e))?;
+    store
+        .set_for(LOCK, &ctx.now(), LOCK_FOR)
         .await
         .map_err(|e| stored(&e))
 }

@@ -501,3 +501,19 @@ async fn a_gradient_role_comes_back_with_its_extra_colours() {
         (255, Some(0x00_FF_00), Some(0xFF_00_FF))
     );
 }
+
+#[tokio::test]
+async fn a_restore_keeps_the_lock_for_as_long_as_it_makes_things() {
+    let harness = Harness::new(crate::builder().unwrap()).unwrap();
+    let ctx = harness.context();
+    assert!(crate::lock(&ctx).await.unwrap());
+    // As if the lock had run out while the restore was still making roles.
+    harness.store().delete(crate::LOCK).await.unwrap();
+    crate::remember(&ctx, &crate::Restored::default())
+        .await
+        .unwrap();
+    assert!(
+        !crate::lock(&ctx).await.unwrap(),
+        "a second restore is still kept out"
+    );
+}
