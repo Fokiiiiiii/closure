@@ -59,6 +59,9 @@ impl Default for DbOptions {
 #[derive(Debug, Clone)]
 pub struct Db {
     pool: PgPool,
+    /// Turns of the counter writes of one module in one guild in this process (see
+    /// [`storage::Turns`]).
+    turns: std::sync::Arc<storage::Turns>,
 }
 
 impl Db {
@@ -75,13 +78,16 @@ impl Db {
             .acquire_timeout(options.acquire_timeout)
             .connect_with(connect_options)
             .await?;
-        Ok(Self { pool })
+        Ok(Self::from_pool(pool))
     }
 
     /// Wraps an existing pool (used by tests).
     #[must_use]
     pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            turns: std::sync::Arc::default(),
+        }
     }
 
     /// Applies pending migrations. Safe to call on every start.

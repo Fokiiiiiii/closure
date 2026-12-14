@@ -40,6 +40,51 @@ const ADD_TO_COUNTER: &str =
      DO UPDATE SET value = module_counters.value + EXCLUDED.value
      RETURNING value";
 
+/// The turns of the counter writes of one module in one guild, taken in this process before a
+/// connection: only the write whose turn it is holds a connection while it waits for the
+/// database's lock. Without them, a burst of writes in one guild (a busy log, a raid) held every
+/// connection of the pool waiting for that lock, and the rest of the bot waited with them. The
+/// database's lock still decides between processes.
+#[derive(Debug, Default)]
+pub(crate) struct Turns(std::sync::Mutex<std::collections::HashMap<(String, i64), Turn>>);
+
+/// The turn of one module in one guild, while somebody holds or waits for it.
+type Turn = std::sync::Weak<tokio::sync::Mutex<()>>;
+
+/// Above this many remembered turns, the ones nobody holds are forgotten.
+const TURNS_KEPT: usize = 1_024;
+
+impl Turns {
+    async fn take(&self, module: &ModuleId, guild: i64) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut turns = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let key = (module.as_str().to_owned(), guild);
+            if let Some(turn) = turns.get(&key).and_then(std::sync::Weak::upgrade) {
+                turn
+            } else {
+                if turns.len() >= TURNS_KEPT {
+                    turns.retain(|_, turn| turn.strong_count() > 0);
+                }
+                let turn = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+                turns.insert(key, std::sync::Arc::downgrade(&turn));
+                turn
+            }
+        };
+        turn.lock_owned().await
+    }
+
+    #[cfg(test)]
+    fn remembered(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+}
+
 /// Writes of one module in one guild take turns, so the quotas are exact.
 async fn lock(
     tx: &mut Transaction<'_, Postgres>,
@@ -420,6 +465,7 @@ impl StorageBackend for Db {
     ) -> Result<i64, StorageError> {
         let guild = guild_id(guild)?;
         let subject = subject_id(subject)?;
+        let _turn = self.turns.take(module, guild).await;
         let mut tx = self.pool.begin().await.map_err(backend)?;
         lock(&mut tx, module, guild).await?;
         let known: bool = sqlx::query_scalar(
@@ -530,6 +576,7 @@ impl StorageBackend for Db {
         // Takes its turn with the additions: one in progress adds its minute row before this
         // deletes, so the total and the minutes are never left disagreeing.
         let guild = guild_id(guild)?;
+        let _turn = self.turns.take(module, guild).await;
         let mut tx = self.pool.begin().await.map_err(backend)?;
         lock(&mut tx, module, guild).await?;
         sqlx::query(
@@ -1104,6 +1151,49 @@ mod tests {
             .await
             .expect("it finishes once the writer is done")
             .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn counter_writes_waiting_for_their_turn_hold_one_connection(pool: PgPool) {
+        Db::from_pool(pool.clone()).migrate().await.unwrap();
+        let small = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(3)
+            .acquire_timeout(Duration::from_secs(1))
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let db = Db::from_pool(small);
+        // Someone else, another process say, has the turn of the module in the guild for a while.
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('warn' || ':' || '1', 0))")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let writers: Vec<_> = (0..10)
+            .map(|_| {
+                let writer = store(&db, "warn", 1);
+                tokio::spawn(async move { writer.counter_add("c", 1_u64, 1).await })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The other guilds and the rest of the bot still get a connection.
+        db.ping().await.unwrap();
+        store(&db, "warn", 2)
+            .counter_add("c", 1_u64, 1)
+            .await
+            .unwrap();
+        holder.rollback().await.unwrap();
+        for writer in writers {
+            writer.await.unwrap().unwrap();
+        }
+        assert_eq!(
+            store(&db, "warn", 1)
+                .counter_total("c", 1_u64)
+                .await
+                .unwrap(),
+            10
+        );
+        assert!(db.turns.remembered() <= 2);
     }
 
     #[sqlx::test]
