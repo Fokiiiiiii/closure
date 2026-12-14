@@ -34,6 +34,10 @@ pub trait CacheView: Send + Sync {
     fn guild_roles(&self, _guild: GuildId) -> Option<Vec<Role>> {
         None
     }
+    /// The guild's member count kept from the gateway, if the cache holds the guild.
+    fn member_count(&self, _guild: GuildId) -> Option<u64> {
+        None
+    }
 }
 
 /// [`CacheView`] over Twilight's in-memory cache.
@@ -69,6 +73,10 @@ impl CacheView for InMemoryCacheView {
         ids.iter()
             .map(|id| self.0.role(*id).map(|role| role.resource().clone()))
             .collect()
+    }
+
+    fn member_count(&self, guild: GuildId) -> Option<u64> {
+        self.0.guild(guild).and_then(|guild| guild.member_count())
     }
 }
 

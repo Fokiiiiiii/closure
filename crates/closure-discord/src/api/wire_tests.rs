@@ -2630,3 +2630,60 @@ async fn after_the_bot_changes_the_roles_they_are_asked_of_discord_until_the_cac
     assert_eq!(roles.len(), 1, "the cache again");
     assert_eq!(discord.requests().len(), asked);
 }
+
+const COUNTED_GUILD_JSON: &str = r#"{"id":"10","name":"g","owner_id":"7","roles":[],"emojis":[],"features":[],"stickers":[],"afk_timeout":300,"default_message_notifications":0,"explicit_content_filter":0,"mfa_level":0,"nsfw_level":0,"premium_tier":0,"system_channel_flags":0,"verification_level":0,"preferred_locale":"en-US","premium_progress_bar_enabled":false,"channels":[],"threads":[],"presences":[],"voice_states":[],"stage_instances":[],"guild_scheduled_events":[],"approximate_member_count":40}"#;
+
+struct CountsMembers;
+impl CacheView for CountsMembers {
+    fn bot_user(&self) -> Option<closure_core::event::UserId> {
+        None
+    }
+    fn guild_owner(&self, _: closure_core::event::GuildId) -> Option<closure_core::event::UserId> {
+        None
+    }
+    fn member_roles(
+        &self,
+        _: closure_core::event::GuildId,
+        _: closure_core::event::UserId,
+    ) -> Option<Vec<closure_core::event::RoleId>> {
+        None
+    }
+    fn role_position(&self, _: closure_core::event::RoleId) -> Option<i64> {
+        None
+    }
+    fn member_count(&self, _: closure_core::event::GuildId) -> Option<u64> {
+        Some(42)
+    }
+}
+
+#[tokio::test]
+async fn a_guild_read_carries_its_member_count() {
+    let get = || Action::GetGuild {
+        guild_id: Id::new(10),
+    };
+    let discord = FakeDiscord::start(vec![(200, COUNTED_GUILD_JSON)]).await;
+    let Ok(Outcome::Guild(guild)) = discord.api().execute(get()).await else {
+        panic!("the guild is read");
+    };
+    assert!(
+        discord.requests()[0].path.contains("with_counts=true"),
+        "{}",
+        discord.requests()[0].path
+    );
+    assert_eq!(
+        guild.approximate_member_count,
+        Some(40),
+        "Discord's estimate"
+    );
+
+    let cached = FakeDiscord::start(vec![(200, COUNTED_GUILD_JSON)]).await;
+    let api = cached.api().with_cache(Arc::new(CountsMembers));
+    let Ok(Outcome::Guild(guild)) = api.execute(get()).await else {
+        panic!("the guild is read");
+    };
+    assert_eq!(
+        guild.member_count,
+        Some(42),
+        "the exact count the gateway keeps"
+    );
+}

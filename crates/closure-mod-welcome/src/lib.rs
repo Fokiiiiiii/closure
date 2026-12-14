@@ -216,7 +216,7 @@ async fn send_welcome(
                     values["server"] = Value::String(guild.name);
                 }
                 if template.uses("count")
-                    && let Some(count) = guild.member_count
+                    && let Some(count) = guild.member_count.or(guild.approximate_member_count)
                 {
                     values["count"] = Value::String(count.to_string());
                 }

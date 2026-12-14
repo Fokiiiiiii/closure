@@ -7,10 +7,18 @@ use twilight_model::util::Timestamp;
 use super::{TwilightApi, read, read_list, run};
 
 impl TwilightApi {
+    /// Discord's answer leaves out the member count unless asked for its estimate: the exact
+    /// count kept from the gateway fills it in where the cache holds the guild.
     pub(super) async fn get_guild(&self, guild: GuildId) -> Result<Outcome, DiscordError> {
-        read(self.http.guild(guild))
-            .await
-            .map(|guild| Outcome::Guild(Box::new(guild)))
+        let mut answer: twilight_model::guild::Guild =
+            read(self.http.guild(guild).with_counts(true)).await?;
+        if answer.member_count.is_none() {
+            answer.member_count = self
+                .cache
+                .as_ref()
+                .and_then(|cache| cache.member_count(guild));
+        }
+        Ok(Outcome::Guild(Box::new(answer)))
     }
 
     pub(super) async fn get_member(
