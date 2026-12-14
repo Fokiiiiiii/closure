@@ -395,11 +395,18 @@ async fn exempt(ctx: &EventContext, config: &Config, user: UserId) -> bool {
     if Some(user) == ctx.bot() || ids(&config.exempt_users, UserId::new_checked).contains(&user) {
         return true;
     }
-    match ctx.api.get_guild(ctx.guild_id).await {
-        Ok(guild) if guild.owner_id == user => return true,
-        Ok(_) => {}
-        // Not knowing the owner is not a reason to strip someone.
-        Err(_) => return true,
+    // The host usually knows the owner: a nuke spends the guild's rate limit, and a refused
+    // read of the guild would leave the account alone.
+    let owner = match ctx.api.guild_owner().await {
+        Ok(Some(owner)) => owner,
+        _ => match ctx.api.get_guild(ctx.guild_id).await {
+            Ok(guild) => guild.owner_id,
+            // Not knowing the owner is not a reason to strip someone.
+            Err(_) => return true,
+        },
+    };
+    if owner == user {
+        return true;
     }
     let trusted = ids(&config.exempt_roles, RoleId::new_checked);
     if trusted.is_empty() {

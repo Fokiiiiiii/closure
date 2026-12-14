@@ -454,3 +454,29 @@ fn a_change_read_twice_is_counted_once() {
         2
     );
 }
+
+#[tokio::test]
+async fn an_account_is_stopped_when_the_host_knows_the_owner_though_discord_does_not_answer() {
+    let harness = Harness::new(builder().unwrap()).unwrap();
+    harness.set_log_channel(LOG);
+    // No guild for Discord to answer with: only the host knows who owns the server.
+    harness
+        .api()
+        .set_roles(Id::new(GUILD), vec![role(ADMIN_ROLE, 8)]);
+    harness.api().set_owner(Id::new(GUILD), Id::new(OWNER));
+    harness.set_config(config(&json!({})));
+    let nuker = 1_011;
+    harness
+        .api()
+        .set_member(Id::new(GUILD), member(nuker, &[ADMIN_ROLE], false));
+    delete_channels(&harness, nuker, &[211, 212, 213]).await;
+    assert!(took_role(&harness, nuker, ADMIN_ROLE));
+    assert_eq!(
+        harness
+            .actions()
+            .iter()
+            .filter(|action| matches!(action, Action::GetGuild { .. }))
+            .count(),
+        0
+    );
+}
