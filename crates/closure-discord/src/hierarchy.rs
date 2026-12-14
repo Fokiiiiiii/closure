@@ -16,6 +16,7 @@ use closure_core::action::Action;
 use closure_core::error::DiscordError;
 use closure_core::event::{ChannelId, GuildId, RoleId, UserId};
 use twilight_cache_inmemory::{CacheableRole, InMemoryCache};
+use twilight_model::guild::Role;
 
 /// What the hierarchy check needs to know; implemented over Twilight's cache and by fakes in tests.
 pub trait CacheView: Send + Sync {
@@ -26,6 +27,11 @@ pub trait CacheView: Send + Sync {
     fn role_position(&self, role: RoleId) -> Option<i64>;
     /// The guild a channel or thread belongs to, if the cache knows it; `None` means unknown, so callers fall back to asking Discord.
     fn channel_guild(&self, _channel: ChannelId) -> Option<GuildId> {
+        None
+    }
+    /// Every role of a guild, `@everyone` included, if the cache holds them all; `None` means
+    /// unknown, so callers ask Discord.
+    fn guild_roles(&self, _guild: GuildId) -> Option<Vec<Role>> {
         None
     }
 }
@@ -55,6 +61,14 @@ impl CacheView for InMemoryCacheView {
 
     fn channel_guild(&self, channel: ChannelId) -> Option<GuildId> {
         self.0.channel(channel).and_then(|channel| channel.guild_id)
+    }
+
+    fn guild_roles(&self, guild: GuildId) -> Option<Vec<Role>> {
+        let ids = self.0.guild_roles(guild)?;
+        // A role the set names but the cache lacks makes the whole answer unknown.
+        ids.iter()
+            .map(|id| self.0.role(*id).map(|role| role.resource().clone()))
+            .collect()
     }
 }
 
@@ -380,5 +394,37 @@ mod tests {
             guild_id: Id::new(GUILD),
         };
         assert_eq!(preflight(&Fake::default(), &action), Preflight::Pass);
+    }
+
+    fn cached_role(id: u64) -> Role {
+        serde_json::from_value(serde_json::json!({
+            "id": id.to_string(), "name": "r", "color": 0, "colors": {
+                "primary_color": 0, "secondary_color": null, "tertiary_color": null },
+            "hoist": false, "managed": false, "mentionable": false,
+            "permissions": "8", "position": 1, "flags": 0,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_cache_lists_the_roles_of_a_guild_it_holds_and_nothing_for_one_it_does_not() {
+        use twilight_model::gateway::payload::incoming::RoleCreate;
+        let cache = Arc::new(InMemoryCache::new());
+        for id in [11, 12] {
+            cache.update(&RoleCreate {
+                guild_id: Id::new(GUILD),
+                role: cached_role(id),
+            });
+        }
+        let view = InMemoryCacheView(cache);
+        let mut ids: Vec<u64> = view
+            .guild_roles(Id::new(GUILD))
+            .expect("the cache holds them")
+            .iter()
+            .map(|role| role.id.get())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [11, 12]);
+        assert!(view.guild_roles(Id::new(GUILD + 1)).is_none());
     }
 }

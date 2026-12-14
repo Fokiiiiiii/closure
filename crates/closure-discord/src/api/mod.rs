@@ -87,7 +87,13 @@ pub struct TwilightApi {
     lookups: Mutex<HashMap<ChannelId, LookupCell>>,
     /// What the bot said in reply to text commands.
     text: interactions::TextReplies,
+    /// When the bot last changed the roles of a guild: the cache learns of the bot's own change
+    /// only from the gateway, so for a while its list of roles is asked of Discord.
+    role_writes: Mutex<HashMap<GuildId, i64>>,
 }
+
+/// How long after the bot's own change of a guild's roles the cache's list of them is not used.
+const ROLE_WRITE_SETTLE_SECONDS: i64 = 15;
 
 /// How many channel-to-guild answers from Discord are remembered.
 const KNOWN_CHANNELS: usize = 10_000;
@@ -117,6 +123,7 @@ impl TwilightApi {
             webhook_locks: Mutex::new(HashMap::new()),
             lookups: Mutex::new(HashMap::new()),
             text: interactions::TextReplies::default(),
+            role_writes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -250,7 +257,21 @@ impl DiscordApi for TwilightApi {
         let name = action.name();
         let started = Instant::now();
 
+        let changes_roles = matches!(
+            action,
+            Action::CreateRole { .. }
+                | Action::EditRole { .. }
+                | Action::DeleteRole { .. }
+                | Action::ReorderRoles { .. }
+        );
+        if changes_roles {
+            self.note_role_write(&action);
+        }
         let result = self.execute_checked(&action).await;
+        // Noted again when done: a change that waited on the rate limit settles from here.
+        if changes_roles {
+            self.note_role_write(&action);
+        }
 
         let outcome = result.as_ref().map_or_else(error_label, |_| "ok");
         metrics::counter!("closure_discord_actions_total", "action" => name, "result" => outcome)
@@ -361,6 +382,30 @@ impl Drop for Flight<'_> {
 }
 
 impl TwilightApi {
+    fn note_role_write(&self, action: &Action) {
+        let Some(guild) = action.guild_id() else {
+            return;
+        };
+        let now = (self.clock)();
+        let mut writes = self
+            .role_writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        writes.retain(|_, at| now - *at <= ROLE_WRITE_SETTLE_SECONDS);
+        writes.insert(guild, now);
+    }
+
+    /// Whether the cache's list of the guild's roles may be used: not while the bot's own change
+    /// of them may not have reached it.
+    fn roles_settled(&self, guild: GuildId) -> bool {
+        let now = (self.clock)();
+        self.role_writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&guild)
+            .is_none_or(|at| now - *at > ROLE_WRITE_SETTLE_SECONDS)
+    }
+
     /// Asks Discord (a `GetChannel`) and remembers the guild it names.
     async fn ask_discord(&self, channel: ChannelId) -> Result<Option<GuildId>, DiscordError> {
         match self

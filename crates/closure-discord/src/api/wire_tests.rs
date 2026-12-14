@@ -2559,3 +2559,74 @@ async fn a_thread_is_edited_with_its_reason_and_its_members_are_changed() {
         requests[0].body
     );
 }
+
+const ROLE_JSON: &str = r#"{"id":"77","name":"mod","color":0,"colors":{"primary_color":0,"secondary_color":null,"tertiary_color":null},"hoist":false,"managed":false,"mentionable":false,"permissions":"4","position":1,"flags":0}"#;
+
+struct KnowsRoles;
+impl CacheView for KnowsRoles {
+    fn bot_user(&self) -> Option<closure_core::event::UserId> {
+        None
+    }
+    fn guild_owner(&self, _: closure_core::event::GuildId) -> Option<closure_core::event::UserId> {
+        None
+    }
+    fn member_roles(
+        &self,
+        _: closure_core::event::GuildId,
+        _: closure_core::event::UserId,
+    ) -> Option<Vec<closure_core::event::RoleId>> {
+        None
+    }
+    fn role_position(&self, _: closure_core::event::RoleId) -> Option<i64> {
+        None
+    }
+    fn guild_roles(
+        &self,
+        guild: closure_core::event::GuildId,
+    ) -> Option<Vec<twilight_model::guild::Role>> {
+        (guild.get() == 10).then(|| vec![serde_json::from_str(ROLE_JSON).unwrap()])
+    }
+}
+
+#[tokio::test]
+async fn the_roles_of_a_guild_the_cache_holds_are_listed_without_asking_discord() {
+    let discord = FakeDiscord::start(vec![(500, "")]).await;
+    let api = discord.api().with_cache(Arc::new(KnowsRoles));
+    for _ in 0..20 {
+        let Ok(Outcome::Roles(roles)) = api.execute(list_roles()).await else {
+            panic!("the roles are listed");
+        };
+        assert_eq!(roles.len(), 1);
+    }
+    assert!(discord.requests().is_empty(), "answered from the cache");
+}
+
+#[tokio::test]
+async fn after_the_bot_changes_the_roles_they_are_asked_of_discord_until_the_cache_has_caught_up() {
+    let now = Arc::new(Mutex::new(1_000_i64));
+    let clock = Arc::clone(&now);
+    let discord = FakeDiscord::start(vec![(200, ROLE_JSON), (200, "[]")]).await;
+    let api = discord
+        .api()
+        .with_cache(Arc::new(KnowsRoles))
+        .with_clock(move || *clock.lock().unwrap());
+    api.execute(Action::DeleteRole {
+        guild_id: Id::new(10),
+        role_id: Id::new(77),
+        reason: reason("gone"),
+    })
+    .await
+    .ok();
+    assert_eq!(
+        api.execute(list_roles()).await,
+        Ok(Outcome::Roles(vec![])),
+        "Discord's answer, not the cache's"
+    );
+    let asked = discord.requests().len();
+    *now.lock().unwrap() += 60;
+    let Ok(Outcome::Roles(roles)) = api.execute(list_roles()).await else {
+        panic!("the roles are listed");
+    };
+    assert_eq!(roles.len(), 1, "the cache again");
+    assert_eq!(discord.requests().len(), asked);
+}

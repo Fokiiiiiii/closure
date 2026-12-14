@@ -7,7 +7,20 @@ use twilight_model::guild::{RoleColors, RolePosition};
 use super::{TwilightApi, read, read_list, run};
 
 impl TwilightApi {
+    /// Answered from the cache when it holds the guild's roles: they are kept current by the
+    /// gateway, and a raid or a nuke that asks for them once per event would spend the guild's
+    /// rate limit on reads.
     pub(super) async fn list_roles(&self, guild: GuildId) -> Result<Outcome, DiscordError> {
+        if let Some(roles) = self
+            .cache
+            .as_ref()
+            .filter(|_| self.roles_settled(guild))
+            .and_then(|cache| cache.guild_roles(guild))
+        {
+            metrics::counter!("closure_role_list_lookups_total", "source" => "cache").increment(1);
+            return Ok(Outcome::Roles(roles));
+        }
+        metrics::counter!("closure_role_list_lookups_total", "source" => "discord").increment(1);
         read_list(self.http.roles(guild)).await.map(Outcome::Roles)
     }
 
