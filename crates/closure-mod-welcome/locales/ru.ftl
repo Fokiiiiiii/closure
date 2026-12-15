@@ -1,0 +1,11 @@
+module-description = Приветствует новых участников при входе.
+welcome-channel = Канал, где приветствуются новые участники
+welcome-message = Шаблон приветствия; доступные переменные: {user}, {username}, {server}, {count}
+welcome-delete-after = Удалять приветствие через время от 5 секунд до 7 дней
+welcome-include-bots = Приветствовать также аккаунты ботов
+config-welcome-channel = Канал, где приветствуются новые участники.
+config-welcome-message = Шаблон приветствия; поддерживает {"{"}user{"}"}, {"{"}username{"}"}, {"{"}server{"}"} и {"{"}count{"}"}.
+config-welcome-delete-after = Удалять приветствия через время от 5 секунд до 7 дней.
+config-welcome-include-bots = Приветствовать ли также аккаунты ботов.
+welcome-default = Добро пожаловать на {server}, {user}!
+welcome-delete-reason = Срок приветственного сообщения истёк
