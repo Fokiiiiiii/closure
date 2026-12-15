@@ -297,7 +297,10 @@ fn sandbox(budget: Budget) -> mlua::Result<Sandbox> {
     let hook_waited = Rc::clone(&waited);
     let hook_interrupted = Rc::clone(&interrupted);
     lua.set_global_hook(
-        HookTriggers::new().every_nth_instruction(1000),
+        // A call is checked too: a loop of a few instructions around a costly library call
+        // (`table.sort`, `string.rep`, `s:upper()` on a large text) would otherwise run hundreds
+        // of those calls between two instruction checks, seconds past its budget.
+        HookTriggers::new().on_calls().every_nth_instruction(1000),
         move |_, _| {
             let now = Instant::now();
             if now >= budget.deadline

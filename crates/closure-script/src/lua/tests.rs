@@ -388,3 +388,24 @@ fn a_pattern_over_a_long_text_or_with_a_long_pattern_is_refused_and_short_ones_w
         json!([])
     );
 }
+
+#[test]
+fn a_loop_around_costly_library_calls_stops_at_its_budget() {
+    for source in [
+        "function on_event() local t={} for i=1,20000 do t[i]=(i*7919)%20000 end while true do table.sort(t) end end",
+        "function on_event() local s=string.rep('a', 256*1024); while true do local t=s:upper() end end",
+    ] {
+        let start = Instant::now();
+        let error = LuaRuntime::new(source.as_bytes())
+            .unwrap()
+            .call(json!({}), Arc::new(Host::default()), budget())
+            .unwrap_err();
+        assert!(error.contains("budget"), "{error}");
+        // Between two instruction checks, such a loop makes hundreds of those calls.
+        assert!(
+            start.elapsed() < Duration::from_millis(600),
+            "{source}: {:?}",
+            start.elapsed()
+        );
+    }
+}
