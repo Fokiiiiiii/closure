@@ -141,7 +141,9 @@ mod locale_tests {
         for (tag, expected) in [
             ("ja", Locale::Ja),
             ("en", Locale::En),
-            ("fr", Locale::DEFAULT),
+            ("fr", Locale::Fr),
+            ("pt-BR", Locale::Pt),
+            ("ko", Locale::DEFAULT),
         ] {
             let query = ViewQuery {
                 view: None,

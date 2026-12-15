@@ -22,15 +22,17 @@ pub const CORE_ES: &str = include_str!("../locales/es/core.ftl");
 pub const CORE_PT: &str = include_str!("../locales/pt/core.ftl");
 pub const CORE_RU: &str = include_str!("../locales/ru/core.ftl");
 pub const CORE_DE: &str = include_str!("../locales/de/core.ftl");
+pub const CORE_FR: &str = include_str!("../locales/fr/core.ftl");
 
 /// The shared catalog in every language. A new language adds its `locales/<tag>/core.ftl` here.
-pub const CORE: [(Locale, &str); 6] = [
+pub const CORE: [(Locale, &str); 7] = [
     (Locale::En, CORE_EN),
     (Locale::Ja, CORE_JA),
     (Locale::Es, CORE_ES),
     (Locale::Pt, CORE_PT),
     (Locale::Ru, CORE_RU),
     (Locale::De, CORE_DE),
+    (Locale::Fr, CORE_FR),
 ];
 
 /// The shared catalog in `locale`, or the English one for a language that has none.

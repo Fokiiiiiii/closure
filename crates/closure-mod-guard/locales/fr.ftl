@@ -1,0 +1,15 @@
+config-guard-channel_deletes = Salons supprimés par un même compte pendant la fenêtre ; atteindre ce nombre l'arrête. 0 : non surveillé.
+config-guard-role_deletes = Rôles supprimés par un même compte pendant la fenêtre ; atteindre ce nombre l'arrête. 0 : non surveillé.
+config-guard-bans = Membres bannis par un même compte pendant la fenêtre ; atteindre ce nombre l'arrête. 0 : non surveillé. Les bannissements du bot lui-même ne sont pas comptés.
+config-guard-window = La fenêtre pendant laquelle les modifications sont comptées, par exemple 30s.
+config-guard-response = Ce qui est fait à un compte qui atteint une limite : lui retirer ses pouvoirs de modérateur (un bot est expulsé) et prévenir l'équipe, ou seulement prévenir l'équipe.
+config-guard-alert_channel = Où l'équipe est prévenue. Si vide, le salon de logs du serveur.
+config-guard-exempt_users = Comptes jamais arrêtés. Le propriétaire du serveur et le bot ne sont jamais arrêtés.
+config-guard-exempt_roles = Rôles dont les membres ne sont jamais arrêtés.
+guard-change-channel = a supprimé des salons
+guard-change-role = a supprimé des rôles
+guard-change-ban = a banni des membres
+guard-alert = ⚠️ { $user } { $change } : { $count } en { $seconds } secondes.
+guard-stripped = { $done } rôle(s) avec des pouvoirs de modérateur retiré(s) du compte. Impossible de retirer : { $kept }.
+guard-kicked = Le compte est un bot, il a donc été expulsé.
+guard-reason = Arrêté par la protection : trop de modifications d'un coup

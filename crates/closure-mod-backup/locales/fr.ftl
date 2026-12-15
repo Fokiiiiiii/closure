@@ -1,0 +1,17 @@
+config-backup-daily = Sauvegarder les rôles et les salons une fois par jour. Une sauvegarde qui contiendrait moins de la moitié de la précédente n'est pas prise, pour qu'un raid ne puisse pas remplacer la bonne sauvegarde.
+permission-backup-manage = Créer, consulter et restaurer la sauvegarde du serveur
+command-backup = backup
+    .description = Sauvegarder et restaurer les rôles et les salons
+subcommand-backup-create = create
+    .description = Sauvegarder les rôles et les salons actuels
+subcommand-backup-info = info
+    .description = Date de la sauvegarde et son contenu
+subcommand-backup-restore = restore
+    .description = Recréer les rôles et les salons qui manquent au serveur
+backup-created = { $roles } rôle(s) et { $channels } salon(s) sauvegardés.
+backup-none = Il n'y a pas encore de sauvegarde. Utilise /backup create.
+backup-info = La sauvegarde a été prise { $when }. Elle contient { $roles } rôle(s) et { $channels } salon(s).
+backup-restored = { $roles } rôle(s) et { $channels } salon(s) recréés. Impossible de créer : { $failed }. L'ordre des rôles et des salons, les rôles des membres et les permissions propres aux membres ne sont pas restaurés.
+backup-failed = Impossible de créer ou de lire la sauvegarde. Réessaie dans un instant.
+backup-reason = Restauré depuis la sauvegarde
+backup-busy = Une autre sauvegarde ou restauration est en cours. Réessaie dans un instant.

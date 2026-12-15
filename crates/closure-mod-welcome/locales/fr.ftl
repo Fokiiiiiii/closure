@@ -1,0 +1,11 @@
+module-description = Accueille les nouveaux membres à leur arrivée.
+welcome-channel = Salon où les nouveaux membres sont accueillis
+welcome-message = Modèle du message d'accueil ; variables disponibles : {user}, {username}, {server}, {count}
+welcome-delete-after = Supprimer le message d'accueil après une durée de 5 secondes à 7 jours
+welcome-include-bots = Accueillir aussi les comptes de bots
+config-welcome-channel = Salon où les nouveaux membres sont accueillis.
+config-welcome-message = Modèle du message d'accueil ; prend en charge {"{"}user{"}"}, {"{"}username{"}"}, {"{"}server{"}"} et {"{"}count{"}"}.
+config-welcome-delete-after = Supprimer les messages d'accueil après 5 secondes à 7 jours.
+config-welcome-include-bots = Accueillir aussi les comptes de bots ou non.
+welcome-default = Bienvenue {user} sur {server} !
+welcome-delete-reason = Message d'accueil expiré

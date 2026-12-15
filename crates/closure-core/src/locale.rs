@@ -16,11 +16,20 @@ pub enum Locale {
     Pt,
     Ru,
     De,
+    Fr,
 }
 
 impl Locale {
     pub const DEFAULT: Self = Self::En;
-    pub const ALL: [Self; 6] = [Self::En, Self::Ja, Self::Es, Self::Pt, Self::Ru, Self::De];
+    pub const ALL: [Self; 7] = [
+        Self::En,
+        Self::Ja,
+        Self::Es,
+        Self::Pt,
+        Self::Ru,
+        Self::De,
+        Self::Fr,
+    ];
 
     /// The BCP 47 language tag used in catalogs and the config file.
     #[must_use]
@@ -32,6 +41,7 @@ impl Locale {
             Self::Pt => "pt",
             Self::Ru => "ru",
             Self::De => "de",
+            Self::Fr => "fr",
         }
     }
 
@@ -54,6 +64,7 @@ impl Locale {
             Self::Pt => &["pt-BR"],
             Self::Ru => &["ru"],
             Self::De => &["de"],
+            Self::Fr => &["fr"],
         }
     }
 }
@@ -162,6 +173,10 @@ macro_rules! catalogs {
                 $crate::locale::Locale::De,
                 include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/de.ftl")),
             ),
+            (
+                $crate::locale::Locale::Fr,
+                include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/fr.ftl")),
+            ),
         ]
     };
 }
@@ -204,7 +219,10 @@ mod tests {
         assert_eq!(Locale::from_discord_tag("en-GB"), Some(Locale::En));
         assert_eq!(Locale::from_discord_tag("ja"), Some(Locale::Ja));
         assert_eq!(Locale::from_discord_tag("JA"), Some(Locale::Ja));
-        assert_eq!(Locale::from_discord_tag("fr"), None);
+        assert_eq!(Locale::from_discord_tag("fr"), Some(Locale::Fr));
+        assert_eq!(Locale::from_discord_tag("es-419"), Some(Locale::Es));
+        assert_eq!(Locale::from_discord_tag("pt-BR"), Some(Locale::Pt));
+        assert_eq!(Locale::from_discord_tag("ko"), None);
         assert_eq!(Locale::from_discord_tag(""), None);
     }
 

@@ -985,7 +985,7 @@ mod tests {
         let schema = document_schema(&registry()).unwrap();
         assert_eq!(
             schema["properties"]["language"]["anyOf"][0]["enum"],
-            json!(["auto", "en", "ja", "es", "pt", "ru", "de"])
+            json!(["auto", "en", "ja", "es", "pt", "ru", "de", "fr"])
         );
         let warn = &schema["properties"]["modules"]["anyOf"][0]["properties"]["warn"];
         let config = &warn["properties"]["config"]["anyOf"][0];

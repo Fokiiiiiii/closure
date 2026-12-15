@@ -2100,7 +2100,7 @@ mod tests {
     #[test]
     fn unknown_locales_are_left_unset() {
         let mut interaction = command_json(&json!([]));
-        interaction["locale"] = json!("fr");
+        interaction["locale"] = json!("ko");
         let interaction: Interaction = serde_json::from_value(interaction).unwrap();
         let gateway = Gateway::InteractionCreate(Box::new(InteractionCreate(interaction)));
         let Some(Event::Command(invocation)) = event(&gateway) else {

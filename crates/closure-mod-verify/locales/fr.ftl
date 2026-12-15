@@ -1,0 +1,21 @@
+command-verify = verify
+    .description = Publier le panneau sur lequel les membres appuient pour entrer
+permission-verify-panel = Publier le panneau de vérification
+config-verify-role = Le rôle d'un membre vérifié.
+config-verify-unverified_role = Un rôle qu'un membre a de son arrivée jusqu'à sa vérification. Si vide, les membres ne reçoivent rien à leur arrivée.
+config-verify-mode = Ce que fait un membre : appuyer sur le bouton, ou d'abord répondre à un petit calcul.
+config-verify-kick_after = Délai dont dispose un membre pour se vérifier avant d'être expulsé, par exemple 1d. Si vide, jamais.
+verify-panel = Appuie sur le bouton pour entrer sur le serveur.
+verify-button = Vérifier
+verify-modal-title = Une question
+verify-question = { $left } + { $right } = ?
+verify-done = Tu es vérifié(e). Bienvenue !
+verify-already = Tu es déjà vérifié(e).
+verify-wrong = Ce n'est pas la bonne réponse. Appuie à nouveau sur le bouton pour une nouvelle question.
+verify-not-set = La vérification n'est pas configurée sur ce serveur.
+verify-unsafe-role = Le rôle vérifié a des pouvoirs de modérateur ou appartient à une sanction, il ne peut donc pas être attribué par un bouton. Demande à l'équipe.
+verify-cannot = Le bot ne peut pas attribuer ce rôle. Demande à l'équipe.
+verify-unavailable = La vérification n'est pas disponible pour le moment. Réessaie dans un instant.
+verify-reason = Vérifié avec le bouton
+verify-reason-join = Un nouveau membre attend sa vérification
+verify-kick-reason = Ne s'est pas vérifié à temps
