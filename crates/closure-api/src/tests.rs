@@ -1239,6 +1239,26 @@ async fn history_lists_revisions_newest_first(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../closure-db/migrations")]
+async fn a_history_page_holds_at_most_a_hundred_revisions(pool: PgPool) {
+    let app = app(pool).await;
+    for revision in 0..105 {
+        let document = format!("preset: {}", ["small", "large"][revision % 2]);
+        let response = send(
+            &app.router,
+            put(GUILD, &format!("\"{revision}\""), &document),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    }
+    let response = send(
+        &app.router,
+        call(Method::GET, "/v1/guilds/42/config/history?limit=4294967295"),
+    )
+    .await;
+    assert_eq!(response.json().as_array().unwrap().len(), 100);
+}
+
+#[sqlx::test(migrations = "../closure-db/migrations")]
 async fn oversized_bodies_are_refused(pool: PgPool) {
     let app = app(pool).await;
     let huge = format!("# {}\n", "x".repeat(200 * 1024));

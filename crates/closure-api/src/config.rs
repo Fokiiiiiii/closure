@@ -657,6 +657,12 @@ pub(crate) async fn effective(
     Ok(with_etag(response, revision))
 }
 
+/// Revisions in a page of the history, unless the client asks for another number.
+const DEFAULT_HISTORY_PAGE: u32 = 20;
+/// Most revisions in a page: each holds a whole document of up to the body limit, and the history
+/// is never pruned, so an unbounded page grows with every save.
+const MAX_HISTORY_PAGE: u32 = 100;
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct HistoryQuery {
     limit: Option<u32>,
@@ -681,7 +687,14 @@ pub(crate) async fn history(
     let entries = state
         .inner
         .db
-        .config_history_before(guild, query.before, query.limit.unwrap_or(20))
+        .config_history_before(
+            guild,
+            query.before,
+            query
+                .limit
+                .unwrap_or(DEFAULT_HISTORY_PAGE)
+                .clamp(1, MAX_HISTORY_PAGE),
+        )
         .await?;
     let body: Vec<HistoryEntry> = entries
         .into_iter()

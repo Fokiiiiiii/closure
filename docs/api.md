@@ -19,7 +19,7 @@ using the endpoint below before allowing dashboard actions.
 | PUT `/v1/guilds/{id}/config` | Save a configuration; optional `view` |
 | POST `/v1/guilds/{id}/config/validate` | Validate without saving |
 | GET `/v1/guilds/{id}/config/effective` | Configuration with defaults |
-| GET `/v1/guilds/{id}/config/history` | Revision history; optional `limit` |
+| GET `/v1/guilds/{id}/config/history` | Revision history, newest first; optional `limit` (1–100, default 20) and `before` |
 
 Configuration responses carry `ETag` with the revision. Supply it as `If-Match` for a PUT;
 `"0"` creates the first revision. JSON is the default; use `Accept: application/yaml` for YAML.
