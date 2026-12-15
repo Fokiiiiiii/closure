@@ -17,15 +17,12 @@ use closure_sdk::duration::parse as parse_duration;
 use closure_sdk::punish::{self, Moderator, Punisher, Settings};
 use closure_sdk::{
     Args, Capability, ChannelId, Command, CommandArgs, CommandCx, CoreError, Intents, Level,
-    Locale, ModuleBuilder, ModuleError, PermissionSpec, SdkModule, Subscription, UserError,
+    ModuleBuilder, ModuleError, PermissionSpec, SdkModule, Subscription, UserError,
     parse_module_config,
 };
 use serde::Deserialize;
 use serde_json::json;
 use twilight_model::guild::Permissions;
-
-const EN: &str = include_str!("../locales/en.ftl");
-const JA: &str = include_str!("../locales/ja.ftl");
 
 const CHANNELS: &str = "honeypots";
 /// The most channels listed in one reply.
@@ -397,8 +394,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
                         .handler(create),
                 ],
             )
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA),
+            .catalogs(closure_core::catalogs!()),
     ))
 }
 

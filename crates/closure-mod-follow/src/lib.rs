@@ -16,13 +16,10 @@ use closure_core::module::EventContext;
 use closure_core::permission::{Actor, PermissionKey};
 use closure_core::subscription::Flow;
 use closure_sdk::{
-    Args, Capability, Command, CommandArgs, CommandCx, CoreError, Intents, Level, Locale,
-    ModuleBuilder, ModuleError, PermissionSpec, SdkModule, Subscription, UserError,
+    Args, Capability, Command, CommandArgs, CommandCx, CoreError, Intents, Level, ModuleBuilder,
+    ModuleError, PermissionSpec, SdkModule, Subscription, UserError,
 };
 use twilight_model::guild::{Permissions, Role};
-
-const EN: &str = include_str!("../locales/en.ftl");
-const JA: &str = include_str!("../locales/ja.ftl");
 
 const MAX_FOLLOWERS: usize = 25;
 const MAX_FOLLOWING: usize = 50;
@@ -315,8 +312,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
                         .handler(list),
                 ],
             )
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA),
+            .catalogs(closure_core::catalogs!()),
     )
 }
 

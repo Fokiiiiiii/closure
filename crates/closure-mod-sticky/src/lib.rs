@@ -16,14 +16,11 @@ use closure_core::module::EventContext;
 use closure_core::subscription::Flow;
 use closure_sdk::duration::parse as parse_duration;
 use closure_sdk::{
-    Args, Capability, CoreError, Intents, JobCx, Locale, ModuleBuilder, ModuleError, SdkModule,
+    Args, Capability, CoreError, Intents, JobCx, ModuleBuilder, ModuleError, SdkModule,
     Subscription, parse_module_config,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-
-const EN: &str = include_str!("../locales/en.ftl");
-const JA: &str = include_str!("../locales/ja.ftl");
 
 const REPOST: &str = "repost";
 /// Discord's limit for the text of a message.
@@ -226,8 +223,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
             .config(schema, defaults)
             .on(Subscription::new(EventKind::MessageCreated), spoke)
             .job(REPOST, repost)
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA),
+            .catalogs(closure_core::catalogs!()),
     )
 }
 

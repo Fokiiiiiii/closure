@@ -31,6 +31,7 @@ pub use closure_core::capability::Capability;
 pub use closure_core::cases::{
     Case, CaseEdit, CaseError, CaseFilter, CaseKind, CaseSource, CaseState, Cases, NewCase, Revoked,
 };
+pub use closure_core::catalogs;
 pub use closure_core::error::{CoreError, DiscordError, ModuleError};
 pub use closure_core::event::{AttachmentInfo, Event, EventKind, InteractionRef, MessageInfo};
 pub use closure_core::event::{

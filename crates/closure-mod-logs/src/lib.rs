@@ -13,7 +13,6 @@ use closure_core::event::{
     RoleId, RoleInfo, RolesChange, StageInfo, StickerInfo, ThreadInfo, UserId, UserInfo,
 };
 use closure_core::history::SavedMessage;
-use closure_core::locale::Locale;
 use closure_core::module::EventContext;
 use closure_core::schedule::{ScheduleError, Scheduler};
 use closure_core::subscription::{Flow, Subscription};
@@ -33,7 +32,9 @@ mod invites;
 mod permissions;
 use audit::{add_audit, audit_of, bulk_audit_of, change_audit_of, deletion_audit_of};
 
+#[cfg(test)]
 const EN: &str = include_str!("../locales/en.ftl");
+#[cfg(test)]
 const JA: &str = include_str!("../locales/ja.ftl");
 
 /// Discord takes at most this many characters in one embed field value.
@@ -470,8 +471,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
             .on(Subscription::new(EventKind::StageDeleted), on_event)
             .on(Subscription::new(EventKind::StageUpdated), on_event)
             .config(schema, defaults)
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA),
+            .catalogs(closure_core::catalogs!()),
     )
 }
 

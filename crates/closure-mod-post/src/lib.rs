@@ -10,11 +10,13 @@ use closure_core::action::{Action, MessageCursor, Outcome};
 use closure_core::error::DiscordError;
 use closure_core::event::{ChannelId, MessageId};
 use closure_core::message::MessageSpec;
-use closure_sdk::{CoreError, JobCx, Locale, ModuleBuilder, ModuleError, SdkModule};
+use closure_sdk::{CoreError, JobCx, ModuleBuilder, ModuleError, SdkModule};
 use serde::Deserialize;
 use std::time::Duration;
 
+#[cfg(test)]
 const EN: &str = include_str!("../locales/en.ftl");
+#[cfg(test)]
 const JA: &str = include_str!("../locales/ja.ftl");
 const SEND: &str = "send";
 /// How long a try is remembered: a job is not retried for longer than this.
@@ -164,8 +166,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
             .capability(closure_sdk::Capability::Storage)
             .capability(closure_sdk::Capability::ReadMessages)
             .job(SEND, send)
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA)
+            .catalogs(closure_core::catalogs!())
             .enabled_by_default(),
     )
 }

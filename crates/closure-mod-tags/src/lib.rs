@@ -1,11 +1,9 @@
 //! Reusable, per-guild messages stored in module KV.
 use closure_sdk::{
-    AutocompleteCx, Choice, Command, CommandArgs, CommandCx, CoreError, Expect, Level, Locale,
+    AutocompleteCx, Choice, Command, CommandArgs, CommandCx, CoreError, Expect, Level,
     ModuleBuilder, PermissionSpec, SdkModule, StorageError, UserError,
 };
 
-const EN: &str = include_str!("../locales/en.ftl");
-const JA: &str = include_str!("../locales/ja.ftl");
 const TAG_PREFIX: &str = "tag:";
 const MAX_TAGS: usize = 100;
 const MAX_NAME_LENGTH: usize = 32;
@@ -159,8 +157,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
                 ],
             )
             .autocomplete("tag show", "name", name_choices)
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA)
+            .catalogs(closure_sdk::catalogs!())
             .enabled_by_default(),
     )
 }

@@ -12,13 +12,13 @@ use closure_core::error::DiscordError;
 use closure_core::event::{Event, EventKind, MemberInfo, RoleId};
 use closure_core::module::EventContext;
 use closure_core::subscription::Flow;
-use closure_sdk::{
-    Args, CoreError, Intents, Locale, ModuleBuilder, ModuleError, SdkModule, Subscription,
-};
+use closure_sdk::{Args, CoreError, Intents, ModuleBuilder, ModuleError, SdkModule, Subscription};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+#[cfg(test)]
 const EN: &str = include_str!("../locales/en.ftl");
+#[cfg(test)]
 const JA: &str = include_str!("../locales/ja.ftl");
 /// How long a note of a member is kept after the last change.
 const KEEP: Duration = Duration::from_hours(2160);
@@ -228,8 +228,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
             .on(Subscription::new(EventKind::MemberJoined), |ctx, event| {
                 on_member(ctx, event)
             })
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA),
+            .catalogs(closure_core::catalogs!()),
     )
 }
 

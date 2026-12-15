@@ -18,16 +18,13 @@ use closure_sdk::punish::{self, Moderator, Punisher, Settings};
 use closure_sdk::ui::{self, CustomId, text_input};
 use closure_sdk::{
     Args, Capability, Command, ComponentCx, CoreError, Cx, Intents, InteractionRef,
-    InteractionReply, JobCx, Level, Locale, ModalCx, ModuleBuilder, ModuleError, PermissionSpec,
-    SdkModule, Subscription, UserError,
+    InteractionReply, JobCx, Level, ModalCx, ModuleBuilder, ModuleError, PermissionSpec, SdkModule,
+    Subscription, UserError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use twilight_model::channel::message::component::ButtonStyle;
 use twilight_model::guild::Permissions;
-
-const EN: &str = include_str!("../locales/en.ftl");
-const JA: &str = include_str!("../locales/ja.ftl");
 
 const PRESS: &str = "press";
 const ANSWER: &str = "answer";
@@ -440,8 +437,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
             .modal(ANSWER, answer)
             .job(EXPIRE, expire)
             .on(Subscription::new(EventKind::MemberJoined), joined)
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA),
+            .catalogs(closure_core::catalogs!()),
     ))
 }
 

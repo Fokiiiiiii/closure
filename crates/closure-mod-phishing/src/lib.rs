@@ -14,12 +14,14 @@ use closure_core::links::{LinkChecker, LinkVerdict};
 use closure_core::module::EventContext;
 use closure_core::subscription::Flow;
 use closure_sdk::{
-    Args, CoreError, Intents, Locale, ModuleBuilder, ModuleError, SdkModule, Subscription, text,
+    Args, CoreError, Intents, ModuleBuilder, ModuleError, SdkModule, Subscription, text,
 };
 use serde::Deserialize;
 use serde_json::json;
 
+#[cfg(test)]
 const EN: &str = include_str!("../locales/en.ftl");
+#[cfg(test)]
 const JA: &str = include_str!("../locales/ja.ftl");
 const REMEMBER: Duration = Duration::from_secs(600);
 /// How many answers are remembered; past this the oldest half goes.
@@ -268,8 +270,7 @@ pub fn builder(checker: Arc<dyn LinkChecker>) -> Result<ModuleBuilder, CoreError
                 let state = state.clone();
                 move |ctx, event| on_message(state.clone(), ctx, event)
             })
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA)
+            .catalogs(closure_core::catalogs!())
             .enabled_by_default(),
     )
 }

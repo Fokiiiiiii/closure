@@ -2,8 +2,7 @@
 use closure_core::action::Emoji;
 use closure_sdk::{
     Capability, CoreError, DiscordError, Event, EventContext, EventKind, Flow, Intents, JobCx,
-    Locale, ModuleBuilder, ModuleError, Reason, SdkModule, Subscription, duration,
-    parse_module_config,
+    ModuleBuilder, ModuleError, Reason, SdkModule, Subscription, duration, parse_module_config,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -169,8 +168,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
             .job(SWEEP, sweep)
             .job("delete", delete)
             .config(schema, defaults)
-            .catalog(Locale::En, include_str!("../locales/en.ftl"))
-            .catalog(Locale::Ja, include_str!("../locales/ja.ftl")),
+            .catalogs(closure_core::catalogs!()),
     )
 }
 pub fn module() -> Result<SdkModule, CoreError> {

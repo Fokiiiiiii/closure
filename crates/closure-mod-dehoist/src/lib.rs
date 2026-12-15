@@ -10,12 +10,9 @@ use closure_core::event::{Event, EventKind, GuildId, UserId};
 use closure_core::module::EventContext;
 use closure_core::subscription::Flow;
 use closure_sdk::{
-    Args, Capability, Command, CommandCx, CoreError, Intents, Level, Locale, ModuleBuilder,
-    ModuleError, PermissionSpec, SdkModule, Subscription, UserError,
+    Args, Capability, Command, CommandCx, CoreError, Intents, Level, ModuleBuilder, ModuleError,
+    PermissionSpec, SdkModule, Subscription, UserError,
 };
-
-const EN: &str = include_str!("../locales/en.ftl");
-const JA: &str = include_str!("../locales/ja.ftl");
 
 /// Discord's limit for a nickname.
 const MAX_NICKNAME: usize = 32;
@@ -236,8 +233,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
                     .requires("dehoist.sweep")
                     .handler(sweep),
             )
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA),
+            .catalogs(closure_core::catalogs!()),
     )
 }
 

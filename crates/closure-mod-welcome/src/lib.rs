@@ -12,12 +12,10 @@ use closure_core::subscription::Flow;
 use closure_sdk::message::MessageTemplate;
 use closure_sdk::recent::{Burst, Claim, Recent, RecentActions, RecentFilter, RecentLimits};
 use closure_sdk::template::{Template, Values};
-use closure_sdk::{CoreError, Intents, JobCx, Locale, ModuleBuilder, SdkModule, Subscription};
+use closure_sdk::{CoreError, Intents, JobCx, ModuleBuilder, SdkModule, Subscription};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-const EN: &str = include_str!("../locales/en.ftl");
-const JA: &str = include_str!("../locales/ja.ftl");
 const WINDOW: Duration = Duration::from_secs(60);
 const MAX_JOINS: u64 = 5;
 const FLOOD_KEY: &str = "welcome-join-flood";
@@ -357,8 +355,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
                 member_joined(ctx, event, recent)
             },
         )
-        .catalog(Locale::En, EN)
-        .catalog(Locale::Ja, JA))
+        .catalogs(closure_core::catalogs!()))
 }
 
 pub fn module() -> Result<SdkModule, CoreError> {

@@ -21,13 +21,10 @@ use std::sync::Arc;
 use closure_sdk::punish;
 use closure_sdk::punish::{Method, RestrictionRole, ensure_role};
 use closure_sdk::{
-    Capability, Command, CoreError, Event, EventContext, EventKind, Flow, Intents, Level, Locale,
+    Capability, Command, CoreError, Event, EventContext, EventKind, Flow, Intents, Level,
     ModuleBuilder, ModuleError, PermissionSpec, SdkModule, SubcommandGroup, Subscription,
     parse_module_config,
 };
-
-const EN: &str = include_str!("../locales/en.ftl");
-const JA: &str = include_str!("../locales/ja.ftl");
 
 /// The events the rules read: messages, members, roles, cases and threads.
 const EVENTS: [EventKind; 12] = [
@@ -184,9 +181,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
                 async move { antiraid::resume(&state, cx).await }
             }
         });
-    Ok(punish::jobs(builder)
-        .catalog(Locale::En, EN)
-        .catalog(Locale::Ja, JA))
+    Ok(punish::jobs(builder).catalogs(closure_core::catalogs!()))
 }
 
 /// `/automod antiraid`: the antiraid level, and the quarantine of the members who joined at a level

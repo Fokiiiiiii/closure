@@ -9,15 +9,15 @@ use closure_core::error::DiscordError;
 use closure_core::event::{ChannelId, Event, EventKind, UserId};
 use closure_core::module::EventContext;
 use closure_core::subscription::Flow;
-use closure_sdk::{
-    Args, CoreError, Intents, Locale, ModuleBuilder, ModuleError, SdkModule, Subscription,
-};
+use closure_sdk::{Args, CoreError, Intents, ModuleBuilder, ModuleError, SdkModule, Subscription};
 use serde::Deserialize;
 use serde_json::json;
 use twilight_model::channel::permission_overwrite::PermissionOverwriteType;
 use twilight_model::guild::Permissions;
 
+#[cfg(test)]
 const EN: &str = include_str!("../locales/en.ftl");
+#[cfg(test)]
 const JA: &str = include_str!("../locales/ja.ftl");
 
 #[derive(Debug, Default, Deserialize)]
@@ -298,8 +298,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
             .intents(Intents::GUILD_VOICE_STATES)
             .config(schema, json!({"pairs": []}))
             .on(Subscription::new(EventKind::VoiceStateChanged), on_voice)
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA),
+            .catalogs(closure_core::catalogs!()),
     )
 }
 

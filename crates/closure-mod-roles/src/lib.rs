@@ -13,14 +13,16 @@ use closure_core::schedule::Scheduler;
 use closure_core::storage::Store;
 use closure_core::subscription::Flow;
 use closure_sdk::{
-    Args, Command, CommandArgs, CommandCx, ComponentCx, CoreError, Intents, Level, Locale,
-    ModuleBuilder, ModuleError, PermissionSpec, SdkModule, Subscription, UserError,
+    Args, Command, CommandArgs, CommandCx, ComponentCx, CoreError, Intents, Level, ModuleBuilder,
+    ModuleError, PermissionSpec, SdkModule, Subscription, UserError,
 };
 use serde::Deserialize;
 use serde_json::json;
 use twilight_model::guild::Permissions;
 
+#[cfg(test)]
 const EN: &str = include_str!("../locales/en.ftl");
+#[cfg(test)]
 const JA: &str = include_str!("../locales/ja.ftl");
 const TOGGLE: &str = "toggle";
 const UNPING: &str = "unping";
@@ -541,8 +543,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
                 reaction(ctx, event)
             })
             .on(Subscription::new(EventKind::ReactionRemoved), reaction)
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA)
+            .catalogs(closure_core::catalogs!())
             .enabled_by_default(),
     )
 }

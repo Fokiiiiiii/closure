@@ -16,17 +16,14 @@ use closure_core::module::EventContext;
 use closure_core::storage::{Expect, StorageError};
 use closure_core::subscription::Flow;
 use closure_sdk::{
-    Args, Capability, Command, CommandCx, CoreError, JobCx, Level, Locale, ModuleBuilder,
-    ModuleError, PermissionSpec, SdkModule, Subscription, UserError, parse_module_config,
+    Args, Capability, Command, CommandCx, CoreError, JobCx, Level, ModuleBuilder, ModuleError,
+    PermissionSpec, SdkModule, Subscription, UserError, parse_module_config,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use twilight_model::channel::permission_overwrite::PermissionOverwriteType;
 use twilight_model::channel::{Channel, ChannelType};
 use twilight_model::guild::{Permissions, Role};
-
-const EN: &str = include_str!("../locales/en.ftl");
-const JA: &str = include_str!("../locales/ja.ftl");
 
 const DAILY: &str = "daily";
 const META: &str = "meta";
@@ -758,8 +755,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
                         .handler(restore_command),
                 ],
             )
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA),
+            .catalogs(closure_core::catalogs!()),
     )
 }
 

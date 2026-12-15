@@ -120,6 +120,24 @@ impl Args {
     }
 }
 
+/// Every language's catalog of the calling crate, read from its `locales/<tag>.ftl` files, for
+/// `ModuleBuilder::catalogs`. A new language adds its line here and a file to each module.
+#[macro_export]
+macro_rules! catalogs {
+    () => {
+        [
+            (
+                $crate::locale::Locale::En,
+                include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/en.ftl")),
+            ),
+            (
+                $crate::locale::Locale::Ja,
+                include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/ja.ftl")),
+            ),
+        ]
+    };
+}
+
 /// A message catalog in Fluent (`.ftl`) syntax for one locale.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Catalog {

@@ -12,8 +12,8 @@ use closure_core::module::EventContext;
 use closure_core::subscription::Flow;
 use closure_sdk::{
     Args, ChannelId, Command, CommandArgs, CommandCx, ContextCommand, ContextCx, CoreError,
-    DiscordError, EmbedBuilder, Intents, Level, Locale, ModuleBuilder, ModuleError, PermissionSpec,
-    RoleId, SdkModule, Subscription, UserError, UserId,
+    DiscordError, EmbedBuilder, Intents, Level, ModuleBuilder, ModuleError, PermissionSpec, RoleId,
+    SdkModule, Subscription, UserError, UserId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -22,7 +22,9 @@ use twilight_model::channel::message::Embed;
 use twilight_model::guild::{Member, Permissions};
 use twilight_util::permission_calculator::PermissionCalculator;
 
+#[cfg(test)]
 const EN: &str = include_str!("../locales/en.ftl");
+#[cfg(test)]
 const JA: &str = include_str!("../locales/ja.ftl");
 /// How long the names and the voice place of a member are kept.
 const KEEP: Duration = Duration::from_hours(8760);
@@ -1298,8 +1300,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
             .on(Subscription::new(EventKind::MemberJoined), on_member)
             .on(Subscription::new(EventKind::MemberUpdated), on_member)
             .on(Subscription::new(EventKind::VoiceStateChanged), on_voice)
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA)
+            .catalogs(closure_core::catalogs!())
             .enabled_by_default(),
     )
 }

@@ -106,10 +106,7 @@ pub fn document_schema_in(
 
 /// The text of a shared catalog key in `locale`; the English text where the locale has none.
 fn core_lookup(locale: Locale) -> impl Fn(&str) -> Option<String> {
-    let source = match locale {
-        Locale::Ja => closure_i18n::CORE_JA,
-        _ => closure_i18n::CORE_EN,
-    };
+    let source = closure_i18n::core_catalog(locale);
     move |key| closure_core::module::catalog_text(source, key)
 }
 

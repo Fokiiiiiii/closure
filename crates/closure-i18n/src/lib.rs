@@ -19,6 +19,17 @@ pub const CORE_NAMESPACE: &str = "core";
 pub const CORE_EN: &str = include_str!("../locales/en/core.ftl");
 pub const CORE_JA: &str = include_str!("../locales/ja/core.ftl");
 
+/// The shared catalog in every language. A new language adds its `locales/<tag>/core.ftl` here.
+pub const CORE: [(Locale, &str); 2] = [(Locale::En, CORE_EN), (Locale::Ja, CORE_JA)];
+
+/// The shared catalog in `locale`, or the English one for a language that has none.
+#[must_use]
+pub fn core_catalog(locale: Locale) -> &'static str {
+    CORE.iter()
+        .find(|(candidate, _)| *candidate == locale)
+        .map_or(CORE_EN, |(_, source)| source)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum I18nError {
     #[error("catalog `{namespace}` ({locale}) has {count} syntax error(s)")]
@@ -55,8 +66,9 @@ impl TranslatorBuilder {
         let mut builder = Self {
             bundles: HashMap::new(),
         };
-        builder.add_catalog(CORE_NAMESPACE, Locale::En, CORE_EN)?;
-        builder.add_catalog(CORE_NAMESPACE, Locale::Ja, CORE_JA)?;
+        for (locale, source) in CORE {
+            builder.add_catalog(CORE_NAMESPACE, locale, source)?;
+        }
         Ok(builder)
     }
 

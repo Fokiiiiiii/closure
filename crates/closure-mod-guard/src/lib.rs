@@ -16,16 +16,13 @@ use closure_core::module::EventContext;
 use closure_core::subscription::Flow;
 use closure_sdk::duration::{parse as parse_duration, snowflake_time};
 use closure_sdk::{
-    Args, Capability, CoreError, Intents, JobCx, Locale, ModuleBuilder, ModuleError, SdkModule,
+    Args, Capability, CoreError, Intents, JobCx, ModuleBuilder, ModuleError, SdkModule,
     Subscription, parse_module_config,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use twilight_model::guild::Permissions;
 use twilight_model::guild::audit_log::{AuditLogEntry, AuditLogEventType};
-
-const EN: &str = include_str!("../locales/en.ftl");
-const JA: &str = include_str!("../locales/ja.ftl");
 
 /// How old an audit log entry may be and still be the change an event reports.
 const AUDIT_WINDOW_SECONDS: i64 = 60;
@@ -587,8 +584,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
             .on(Subscription::new(EventKind::RoleDeleted), on_event)
             .on(Subscription::new(EventKind::BanAdded), on_event)
             .job(RECHECK, recheck)
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA),
+            .catalogs(closure_core::catalogs!()),
     )
 }
 

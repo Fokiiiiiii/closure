@@ -2,14 +2,10 @@
 //!
 //! The SDK checks the permission before the handler runs and answers in the invoker's language.
 
-use closure_sdk::{
-    Args, Command, CoreError, Level, Locale, ModuleBuilder, PermissionSpec, SdkModule,
-};
+use closure_sdk::{Args, Command, CoreError, Level, ModuleBuilder, PermissionSpec, SdkModule};
 use serde::Deserialize;
 use serde_json::json;
 
-const EN: &str = include_str!("../locales/en.ftl");
-const JA: &str = include_str!("../locales/ja.ftl");
 const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
 
 pub fn builder() -> Result<ModuleBuilder, CoreError> {
@@ -61,8 +57,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
             )
             .job("deliver", deliver)
             .job("reconcile", reconcile)
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA)
+            .catalogs(closure_core::catalogs!())
             .enabled_by_default(),
     )
 }

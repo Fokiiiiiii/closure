@@ -8,13 +8,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use closure_core::latency::LatencySummary;
 use closure_sdk::{
-    Args, Color, Command, CommandCx, CoreError, EmbedBuilder, InteractionReply, Locale,
-    ModuleBuilder, SdkModule, UserError,
+    Args, Color, Command, CommandCx, CoreError, EmbedBuilder, InteractionReply, ModuleBuilder,
+    SdkModule, UserError,
 };
 use serde::Deserialize;
 use serde_json::json;
 
+#[cfg(test)]
 const EN: &str = include_str!("../locales/en.ftl");
+#[cfg(test)]
 const JA: &str = include_str!("../locales/ja.ftl");
 
 /// How many times `/ping` measures the API, the deferral included.
@@ -175,8 +177,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
                 json!({ "ephemeral": true }),
             )
             .command(Command::<()>::new("ping").handler(ping))
-            .catalog(Locale::En, EN)
-            .catalog(Locale::Ja, JA)
+            .catalogs(closure_core::catalogs!())
             .enabled_by_default(),
     )
 }

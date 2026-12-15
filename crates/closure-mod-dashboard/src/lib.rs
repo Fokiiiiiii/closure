@@ -1,6 +1,6 @@
 //! Dashboard permissions.
 
-use closure_sdk::{CoreError, Level, Locale, ModuleBuilder, PermissionSpec, SdkModule};
+use closure_sdk::{CoreError, Level, ModuleBuilder, PermissionSpec, SdkModule};
 
 pub fn module() -> Result<SdkModule, CoreError> {
     ModuleBuilder::new("dashboard", "Dashboard", env!("CARGO_PKG_VERSION"))?
@@ -9,8 +9,7 @@ pub fn module() -> Result<SdkModule, CoreError> {
             Level::ADMIN,
             "permission-dashboard-edit",
         )?)
-        .catalog(Locale::En, include_str!("../locales/en.ftl"))
-        .catalog(Locale::Ja, include_str!("../locales/ja.ftl"))
+        .catalogs(closure_core::catalogs!())
         .enabled_by_default()
         .build()
 }

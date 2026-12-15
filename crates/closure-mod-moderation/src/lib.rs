@@ -17,8 +17,8 @@ use closure_sdk::punish::{
 use closure_sdk::{
     Args, Capability, Case, CaseError, CaseKind, Cases, Command, CommandArgs, CommandCx, Cooldown,
     CoreError, Cx, Event, EventContext, EventKind, Flow, InteractionRef, InteractionReply, Level,
-    Locale, ModuleBuilder, ModuleError, NewCase, PermissionSpec, RoleId, SdkModule, Span,
-    Subscription, Tone, UserError, UserId,
+    ModuleBuilder, ModuleError, NewCase, PermissionSpec, RoleId, SdkModule, Span, Subscription,
+    Tone, UserError, UserId,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -38,9 +38,6 @@ mod softban;
 mod templates;
 mod undo;
 mod userinfo;
-
-const EN: &str = include_str!("../locales/en.ftl");
-const JA: &str = include_str!("../locales/ja.ftl");
 
 const DAY: i64 = 86_400;
 /// Discord's longest timeout, 28 days in seconds.
@@ -1486,9 +1483,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
                     .handler(casetools::search),
             ],
         );
-    Ok(permissions(punishments(moderator_tools(builder)))?
-        .catalog(Locale::En, EN)
-        .catalog(Locale::Ja, JA))
+    Ok(permissions(punishments(moderator_tools(builder)))?.catalogs(closure_core::catalogs!()))
 }
 
 pub fn module() -> Result<SdkModule, CoreError> {

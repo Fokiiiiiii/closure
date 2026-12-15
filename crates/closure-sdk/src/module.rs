@@ -420,6 +420,14 @@ impl ModuleBuilder {
         self
     }
 
+    /// The module's messages in every language: `closure_sdk::catalogs!()` reads them from the
+    /// crate's `locales/<tag>.ftl` files.
+    #[must_use]
+    pub fn catalogs(mut self, catalogs: impl IntoIterator<Item = (Locale, &'static str)>) -> Self {
+        self.manifest = self.manifest.catalogs(catalogs);
+        self
+    }
+
     /// Handles reads of this module's dashboard state.
     #[must_use]
     pub fn dashboard_state<F, Fut>(mut self, handler: F) -> Self

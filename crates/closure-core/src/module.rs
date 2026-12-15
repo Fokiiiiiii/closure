@@ -535,6 +535,16 @@ impl ModuleManifest {
         self
     }
 
+    /// One catalog per language, such as [`crate::catalogs!`] gives.
+    #[must_use]
+    pub fn catalogs(self, catalogs: impl IntoIterator<Item = (Locale, &'static str)>) -> Self {
+        catalogs
+            .into_iter()
+            .fold(self, |manifest, (locale, source)| {
+                manifest.catalog(locale, source)
+            })
+    }
+
     #[must_use]
     pub fn enabled_by_default(mut self) -> Self {
         self.default_enabled = true;
