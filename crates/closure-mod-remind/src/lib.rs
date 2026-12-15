@@ -284,10 +284,20 @@ async fn deliver_item(
         mentions: closure_core::action::MentionPolicy::Users(vec![item.user]),
         silent: false,
     };
-    if let Err(error) = cx.api().execute(action).await {
-        tracing::warn!(?error, "reminder delivery failed");
-    } else {
-        remove(cx.store(), user, id).await.map_err(module_error)?;
+    match cx.api().execute(action).await {
+        Ok(_) => {
+            remove(cx.store(), user, id).await.map_err(module_error)?;
+        }
+        // The channel is gone or closed to the bot: trying again for a day would not help.
+        Err(
+            error @ (closure_core::error::DiscordError::Forbidden(_)
+            | closure_core::error::DiscordError::NotFound
+            | closure_core::error::DiscordError::Invalid(_)),
+        ) => {
+            tracing::warn!(?error, id, "reminder cannot be delivered; it is dropped");
+            remove(cx.store(), user, id).await.map_err(module_error)?;
+        }
+        Err(error) => tracing::warn!(?error, "reminder delivery failed"),
     }
     Ok(())
 }
@@ -659,9 +669,17 @@ mod tests {
     #[tokio::test]
     async fn failed_delivery_is_retried_by_reconcile() {
         let h = Harness::new(builder().unwrap()).unwrap();
+        h.api().add_channel(
+            closure_sdk::ChannelId::new(99),
+            Some(closure_sdk::GuildId::new(1)),
+        );
         h.invoke(add_command("10s", "hello").channel(99))
             .await
             .unwrap();
+        h.api().fail_nth(
+            1,
+            closure_core::error::DiscordError::Transient("discord is slow".into()),
+        );
         h.advance(Duration::from_secs(10));
         let jobs = h.run_due_jobs().await;
         assert!(!jobs.is_empty());
@@ -671,10 +689,6 @@ mod tests {
             .await
             .unwrap();
         assert!(list[0].content.contains("hello"));
-        h.api().add_channel(
-            closure_sdk::ChannelId::new(99),
-            Some(closure_sdk::GuildId::new(1)),
-        );
         h.advance(Duration::from_secs(90));
         h.scheduler()
             .job("reconcile", &())
@@ -684,6 +698,21 @@ mod tests {
             .unwrap();
         assert!(h.run_due_jobs().await.into_iter().all(|r| r.is_ok()));
         assert!(h.actions().iter().any(|a| matches!(a, Action::SendMessage { content: Some(text), .. } if text.contains("hello"))));
+        let list = h
+            .invoke(Invocation::new("remind").subcommand("list"))
+            .await
+            .unwrap();
+        assert!(list[0].content.contains("no pending"));
+    }
+
+    #[tokio::test]
+    async fn a_reminder_for_a_channel_that_is_gone_is_dropped_at_once() {
+        let h = Harness::new(builder().unwrap()).unwrap();
+        h.invoke(add_command("10s", "hello").channel(99))
+            .await
+            .unwrap();
+        h.advance(Duration::from_secs(10));
+        assert!(h.run_due_jobs().await.into_iter().all(|r| r.is_ok()));
         let list = h
             .invoke(Invocation::new("remind").subcommand("list"))
             .await
