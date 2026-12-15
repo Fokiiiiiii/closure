@@ -1,0 +1,17 @@
+config-backup-daily = Fazer backup dos cargos e canais uma vez por dia. Um backup que guardaria menos da metade do que o último guarda não é feito, para que um ataque não substitua o backup bom.
+permission-backup-manage = Criar, ver e restaurar o backup do servidor
+command-backup = backup
+    .description = Fazer backup e restaurar cargos e canais
+subcommand-backup-create = create
+    .description = Guardar os cargos e canais agora
+subcommand-backup-info = info
+    .description = Quando foi feito e o que guarda
+subcommand-backup-restore = restore
+    .description = Recriar os cargos e canais que faltam no servidor
+backup-created = Backup feito de { $roles } cargo(s) e { $channels } canal(is).
+backup-none = Ainda não há backup. Use /backup create.
+backup-info = O backup foi feito { $when }. Ele guarda { $roles } cargo(s) e { $channels } canal(is).
+backup-restored = Recriados { $roles } cargo(s) e { $channels } canal(is). Não foi possível criar: { $failed }. A ordem dos cargos e canais, os cargos dos membros e as substituições de permissão dos membros não são restaurados.
+backup-failed = Não foi possível fazer ou ler o backup. Tente novamente em um momento.
+backup-reason = Restaurado a partir do backup
+backup-busy = Outro backup ou restauração está em andamento. Tente novamente em um momento.

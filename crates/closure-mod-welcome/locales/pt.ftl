@@ -1,0 +1,11 @@
+module-description = Dar as boas-vindas aos novos membros quando eles entram.
+welcome-channel = Canal onde os novos membros recebem as boas-vindas
+welcome-message = Modelo da saudação; variáveis disponíveis: {user}, {username}, {server}, {count}
+welcome-delete-after = Excluir a saudação após um tempo de 5 segundos a 7 dias
+welcome-include-bots = Dar as boas-vindas também a contas de bot
+config-welcome-channel = Canal onde os novos membros recebem as boas-vindas.
+config-welcome-message = Modelo da saudação; aceita {"{"}user{"}"}, {"{"}username{"}"}, {"{"}server{"}"} e {"{"}count{"}"}.
+config-welcome-delete-after = Excluir as saudações após 5 segundos a 7 dias.
+config-welcome-include-bots = Se as contas de bot também recebem as boas-vindas.
+welcome-default = Boas-vindas ao {server}, {user}!
+welcome-delete-reason = A mensagem de boas-vindas expirou
