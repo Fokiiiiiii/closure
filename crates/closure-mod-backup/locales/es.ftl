@@ -1,0 +1,17 @@
+config-backup-daily = Hace una copia de seguridad de los roles y canales una vez al día. No se hace una copia que contenga menos de la mitad de lo que contiene la anterior, para que un ataque destructivo no pueda reemplazar la copia buena.
+permission-backup-manage = Crear, ver y restaurar la copia de seguridad del servidor
+command-backup = backup
+    .description = Guarda y restaura roles y canales
+subcommand-backup-create = create
+    .description = Guarda ahora los roles y canales
+subcommand-backup-info = info
+    .description = Cuándo se hizo y qué contiene
+subcommand-backup-restore = restore
+    .description = Vuelve a crear los roles y canales que le faltan al servidor
+backup-created = Se guardaron { $roles } rol(es) y { $channels } canal(es).
+backup-none = Todavía no hay ninguna copia de seguridad. Usa /backup create.
+backup-info = La copia de seguridad se hizo { $when }. Contiene { $roles } rol(es) y { $channels } canal(es).
+backup-restored = Se volvieron a crear { $roles } rol(es) y { $channels } canal(es). No se pudo crear: { $failed }. No se restauran el orden de los roles y canales, los roles de los miembros ni los permisos específicos de miembros.
+backup-failed = No se pudo hacer o leer la copia de seguridad. Inténtalo de nuevo en un momento.
+backup-reason = Restaurado desde la copia de seguridad
+backup-busy = Hay otra copia de seguridad o restauración en curso. Inténtalo de nuevo en un momento.

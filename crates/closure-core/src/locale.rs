@@ -12,11 +12,12 @@ use serde::{Deserialize, Serialize};
 pub enum Locale {
     En,
     Ja,
+    Es,
 }
 
 impl Locale {
     pub const DEFAULT: Self = Self::En;
-    pub const ALL: [Self; 2] = [Self::En, Self::Ja];
+    pub const ALL: [Self; 3] = [Self::En, Self::Ja, Self::Es];
 
     /// The BCP 47 language tag used in catalogs and the config file.
     #[must_use]
@@ -24,6 +25,7 @@ impl Locale {
         match self {
             Self::En => "en",
             Self::Ja => "ja",
+            Self::Es => "es",
         }
     }
 
@@ -42,6 +44,7 @@ impl Locale {
         match self {
             Self::En => &["en-US", "en-GB"],
             Self::Ja => &["ja"],
+            Self::Es => &["es-ES", "es-419"],
         }
     }
 }
@@ -133,6 +136,10 @@ macro_rules! catalogs {
             (
                 $crate::locale::Locale::Ja,
                 include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/ja.ftl")),
+            ),
+            (
+                $crate::locale::Locale::Es,
+                include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/es.ftl")),
             ),
         ]
     };

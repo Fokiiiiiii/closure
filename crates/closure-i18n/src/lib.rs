@@ -18,9 +18,14 @@ pub const CORE_NAMESPACE: &str = "core";
 
 pub const CORE_EN: &str = include_str!("../locales/en/core.ftl");
 pub const CORE_JA: &str = include_str!("../locales/ja/core.ftl");
+pub const CORE_ES: &str = include_str!("../locales/es/core.ftl");
 
 /// The shared catalog in every language. A new language adds its `locales/<tag>/core.ftl` here.
-pub const CORE: [(Locale, &str); 2] = [(Locale::En, CORE_EN), (Locale::Ja, CORE_JA)];
+pub const CORE: [(Locale, &str); 3] = [
+    (Locale::En, CORE_EN),
+    (Locale::Ja, CORE_JA),
+    (Locale::Es, CORE_ES),
+];
 
 /// The shared catalog in `locale`, or the English one for a language that has none.
 #[must_use]

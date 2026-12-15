@@ -1,0 +1,15 @@
+config-guard-channel_deletes = Canales que una cuenta elimina dentro del intervalo; al llegar a esta cantidad, se la detiene. 0: no se vigila.
+config-guard-role_deletes = Roles que una cuenta elimina dentro del intervalo; al llegar a esta cantidad, se la detiene. 0: no se vigila.
+config-guard-bans = Miembros que una cuenta banea dentro del intervalo; al llegar a esta cantidad, se la detiene. 0: no se vigila. No se cuentan los baneos del propio bot.
+config-guard-window = El intervalo en el que se cuentan los cambios, por ejemplo 30s.
+config-guard-response = Qué se hace con una cuenta que llega a un límite: quitarle sus poderes de moderador (un bot es expulsado) y avisar al staff, o solo avisar al staff.
+config-guard-alert_channel = Dónde se avisa al staff. Si se deja vacío, en el canal de registros del servidor.
+config-guard-exempt_users = Cuentas que nunca se detienen. El propietario del servidor y el bot nunca se detienen.
+config-guard-exempt_roles = Roles cuyos miembros nunca se detienen.
+guard-change-channel = eliminó canales
+guard-change-role = eliminó roles
+guard-change-ban = baneó miembros
+guard-alert = ⚠️ { $user } { $change }: { $count } en { $seconds } segundos.
+guard-stripped = Se quitaron { $done } rol(es) con poderes de moderador a la cuenta. No se pudo quitar: { $kept }.
+guard-kicked = La cuenta es un bot, así que fue expulsada.
+guard-reason = Detenido por la protección: demasiados cambios a la vez

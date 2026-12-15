@@ -1,0 +1,11 @@
+module-description = Saluda a los miembros nuevos cuando se unen.
+welcome-channel = Canal donde se saluda a los miembros nuevos
+welcome-message = Plantilla del saludo; variables disponibles: {user}, {username}, {server}, {count}
+welcome-delete-after = Eliminar el saludo tras un tiempo de 5 segundos a 7 días
+welcome-include-bots = Saludar también a las cuentas de bots
+config-welcome-channel = Canal donde se saluda a los miembros nuevos.
+config-welcome-message = Plantilla del saludo; admite {"{"}user{"}"}, {"{"}username{"}"}, {"{"}server{"}"} y {"{"}count{"}"}.
+config-welcome-delete-after = Eliminar los saludos tras un tiempo de 5 segundos a 7 días.
+config-welcome-include-bots = Si también se saluda a las cuentas de bots.
+welcome-default = ¡Te damos la bienvenida a {server}, {user}!
+welcome-delete-reason = El mensaje de bienvenida caducó
