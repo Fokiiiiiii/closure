@@ -825,6 +825,41 @@ async fn the_guild_wide_budget_drops_new_events_instead_of_growing() {
 }
 
 #[tokio::test]
+async fn a_case_is_announced_even_while_a_flood_fills_the_guilds_queue() {
+    let probe = Probe::new(
+        "counter",
+        &[EventKind::MessageCreated, EventKind::CaseCreated],
+        &[],
+    );
+    let gate = Arc::new(Semaphore::new(0));
+    probe.set(Behavior::Gate(Arc::clone(&gate)));
+    let mut slow_limits = limits(3, 1);
+    slow_limits.handler_timeout = Duration::from_secs(30);
+    let h = harness(&[(&probe, true)], slow_limits, DispatcherConfig::default()).await;
+
+    for id in 1..=3 {
+        assert!(h.dispatcher.try_dispatch(message(3, id)));
+    }
+    assert!(
+        !h.dispatcher.try_dispatch(message(3, 4)),
+        "the messages have used the budget"
+    );
+    assert!(
+        h.dispatcher.try_dispatch(case_announced()),
+        "a case has its own share of the budget"
+    );
+
+    gate.add_permits(100);
+    h.dispatcher.flush().await;
+    assert_eq!(
+        probe.log(),
+        ["load", "msg:1", "msg:2", "msg:3", "case_created"]
+    );
+    let lanes = h.dispatcher.shared.guilds.get(&Id::new(GUILD)).unwrap();
+    assert_eq!(lanes.state.queued_cases.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test]
 async fn one_busy_channel_may_use_the_whole_budget_of_the_guild() {
     let probe = messages_only("hot");
     let gate = Arc::new(Semaphore::new(0));

@@ -142,8 +142,8 @@ const INTERACTION_DEADLINE: Duration = Duration::from_millis(2_500);
 struct Job {
     event: Arc<Event>,
     enqueued: Instant,
-    /// Commands have their own lanes and their own share of the queue budget.
-    command: bool,
+    /// The share of the guild's queue budget the job is counted against; commands also have their own lanes.
+    share: Share,
     /// Where to say how a scheduled job went; dropped unsent if the job was lost on the way.
     outcome: Option<oneshot::Sender<JobOutcome>>,
     /// Set for a message: the lane waits for the history to be done with it, but only up to `RECORD_WAIT` after arrival. The history sends whether or not it kept the message; a dropped sender ends the wait too.
@@ -177,8 +177,29 @@ fn command_lane_count(concurrency: usize) -> usize {
     (concurrency / 4).max(1)
 }
 
-/// Room in each lane's channel; the real limit is the guild-wide budget checked on dispatch, so this only has to exceed any allowed `queue_capacity`.
-const LANE_CHANNEL_CAPACITY: usize = 10_000;
+/// Room in each lane's channel; the real limit is the guild-wide budget checked on dispatch, so this only has to exceed what an event lane can hold: any allowed `queue_capacity` of ordinary events plus as many case announcements.
+const LANE_CHANNEL_CAPACITY: usize = 20_000;
+
+/// The parts of a guild's queue budget, each `queue_capacity` large: a flood of one kind cannot crowd out the others.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Share {
+    Events,
+    Commands,
+    /// Announcements of new cases. A flood of messages is when automod makes the most cases, and the rules that count cases must still see each of them.
+    Cases,
+}
+
+impl Share {
+    fn of(event: &Event) -> Self {
+        if event.interaction_token().is_some() {
+            Self::Commands
+        } else if matches!(event, Event::CaseCreated(_)) {
+            Self::Cases
+        } else {
+            Self::Events
+        }
+    }
+}
 
 /// State shared by the lanes of one guild.
 struct GuildState {
@@ -186,6 +207,7 @@ struct GuildState {
     pending: AtomicUsize,
     queued_events: AtomicUsize,
     queued_commands: AtomicUsize,
+    queued_cases: AtomicUsize,
     last_activity: Mutex<Instant>,
     breakers: Mutex<HashMap<ModuleId, Breaker>>,
     queue_full_log: LogGate,
@@ -197,23 +219,24 @@ impl GuildState {
             pending: AtomicUsize::new(0),
             queued_events: AtomicUsize::new(0),
             queued_commands: AtomicUsize::new(0),
+            queued_cases: AtomicUsize::new(0),
             last_activity: Mutex::new(Instant::now()),
             breakers: Mutex::new(HashMap::new()),
             queue_full_log: LogGate::new(QUEUE_FULL_LOG_EVERY),
         }
     }
 
-    /// The budget `command` events are counted against.
-    fn budget(&self, command: bool) -> &AtomicUsize {
-        if command {
-            &self.queued_commands
-        } else {
-            &self.queued_events
+    /// The budget the events of `share` are counted against.
+    fn budget(&self, share: Share) -> &AtomicUsize {
+        match share {
+            Share::Events => &self.queued_events,
+            Share::Commands => &self.queued_commands,
+            Share::Cases => &self.queued_cases,
         }
     }
 
-    fn finish(&self, command: bool) {
-        self.budget(command).fetch_sub(1, Ordering::AcqRel);
+    fn finish(&self, share: Share) {
+        self.budget(share).fetch_sub(1, Ordering::AcqRel);
         self.touch();
         self.pending.fetch_sub(1, Ordering::AcqRel);
     }
@@ -942,7 +965,8 @@ impl Dispatcher {
             return false;
         };
 
-        let budget = lanes.state.budget(command);
+        let share = Share::of(&event);
+        let budget = lanes.state.budget(share);
         if budget.fetch_add(1, Ordering::AcqRel) >= limits.queue_capacity {
             budget.fetch_sub(1, Ordering::AcqRel);
             lanes.state.pending.fetch_sub(1, Ordering::AcqRel);
@@ -982,14 +1006,14 @@ impl Dispatcher {
         let job = Job {
             event,
             enqueued,
-            command,
+            share,
             outcome,
             recorded,
             claim,
         };
         self.shared.pending_total.fetch_add(1, Ordering::AcqRel);
         if sender.try_send(job).is_err() {
-            lanes.state.finish(command);
+            lanes.state.finish(share);
             self.shared.pending_total.fetch_sub(1, Ordering::AcqRel);
             metrics::counter!("closure_events_dropped_total", "reason" => "closed").increment(1);
             tracing::warn!(%guild, kind, "event dropped: the lane is closed");
@@ -1432,7 +1456,7 @@ async fn drain_closed<T>(receiver: &mut mpsc::Receiver<T>, mut each: impl FnMut(
 
 /// Counts an accepted job off once it was handled or discarded.
 fn settle(shared: &Shared, state: &GuildState, job: &Job) {
-    state.finish(job.command);
+    state.finish(job.share);
     shared.pending_total.fetch_sub(1, Ordering::AcqRel);
 }
 
