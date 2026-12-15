@@ -1,0 +1,17 @@
+config-backup-daily = Sichert die Rollen und Kanäle einmal am Tag. Ein Backup, das weniger als die Hälfte des letzten enthalten würde, wird nicht erstellt, damit ein Nuke das gute Backup nicht ersetzen kann.
+permission-backup-manage = Das Backup des Servers erstellen, ansehen und wiederherstellen
+command-backup = backup
+    .description = Rollen und Kanäle sichern und wiederherstellen
+subcommand-backup-create = create
+    .description = Die Rollen und Kanäle jetzt sichern
+subcommand-backup-info = info
+    .description = Wann es erstellt wurde und was es enthält
+subcommand-backup-restore = restore
+    .description = Rollen und Kanäle neu erstellen, die dem Server fehlen
+backup-created = { $roles } Rolle(n) und { $channels } Kanal/Kanäle gesichert.
+backup-none = Es gibt noch kein Backup. Verwende /backup create.
+backup-info = Das Backup wurde { $when } erstellt. Es enthält { $roles } Rolle(n) und { $channels } Kanal/Kanäle.
+backup-restored = { $roles } Rolle(n) und { $channels } Kanal/Kanäle neu erstellt. Nicht erstellt werden konnten: { $failed }. Die Reihenfolge der Rollen und Kanäle, die Rollen der Mitglieder und die Berechtigungsüberschreibungen für Mitglieder werden nicht wiederhergestellt.
+backup-failed = Das Backup konnte nicht erstellt oder gelesen werden. Versuche es gleich noch einmal.
+backup-reason = Aus dem Backup wiederhergestellt
+backup-busy = Ein anderes Backup oder eine Wiederherstellung läuft gerade. Versuche es gleich noch einmal.

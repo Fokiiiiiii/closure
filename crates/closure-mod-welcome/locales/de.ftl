@@ -1,0 +1,11 @@
+module-description = Begrüßt neue Mitglieder, wenn sie beitreten.
+welcome-channel = Kanal, in dem neue Mitglieder begrüßt werden
+welcome-message = Vorlage für die Begrüßung; verfügbare Variablen: {user}, {username}, {server}, {count}
+welcome-delete-after = Die Begrüßung nach einer Dauer von 5 Sekunden bis 7 Tagen löschen
+welcome-include-bots = Auch Bot-Konten begrüßen
+config-welcome-channel = Kanal, in dem neue Mitglieder begrüßt werden.
+config-welcome-message = Begrüßungsvorlage; unterstützt {"{"}user{"}"}, {"{"}username{"}"}, {"{"}server{"}"} und {"{"}count{"}"}.
+config-welcome-delete-after = Begrüßungen nach 5 Sekunden bis 7 Tagen löschen.
+config-welcome-include-bots = Ob auch Bot-Konten begrüßt werden.
+welcome-default = Willkommen auf {server}, {user}!
+welcome-delete-reason = Begrüßungsnachricht abgelaufen

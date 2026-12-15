@@ -1,0 +1,15 @@
+config-guard-channel_deletes = Kanäle, die ein Konto innerhalb des Zeitfensters löscht; bei dieser Anzahl wird es gestoppt. 0: nicht überwacht.
+config-guard-role_deletes = Rollen, die ein Konto innerhalb des Zeitfensters löscht; bei dieser Anzahl wird es gestoppt. 0: nicht überwacht.
+config-guard-bans = Mitglieder, die ein Konto innerhalb des Zeitfensters bannt; bei dieser Anzahl wird es gestoppt. 0: nicht überwacht. Banns des Bots selbst werden nicht gezählt.
+config-guard-window = Das Zeitfenster, in dem die Änderungen gezählt werden, z. B. 30s.
+config-guard-response = Was mit einem Konto passiert, das ein Limit erreicht: seine Moderationsrechte entziehen (ein Bot wird gekickt) und das Team informieren, oder nur das Team informieren.
+config-guard-alert_channel = Wo das Team informiert wird. Leer gelassen: der Log-Kanal des Servers.
+config-guard-exempt_users = Konten, die nie gestoppt werden. Der Eigentümer des Servers und der Bot werden nie gestoppt.
+config-guard-exempt_roles = Rollen, deren Mitglieder nie gestoppt werden.
+guard-change-channel = hat Kanäle gelöscht
+guard-change-role = hat Rollen gelöscht
+guard-change-ban = hat Mitglieder gebannt
+guard-alert = ⚠️ { $user } { $change }: { $count } innerhalb von { $seconds } Sekunden.
+guard-stripped = { $done } Rolle(n) mit Moderationsrechten vom Konto entfernt. Nicht entfernt werden konnten: { $kept }.
+guard-kicked = Das Konto ist ein Bot, daher wurde es gekickt.
+guard-reason = Vom Guard gestoppt: zu viele Änderungen auf einmal

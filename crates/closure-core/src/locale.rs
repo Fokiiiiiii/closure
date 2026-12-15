@@ -15,11 +15,12 @@ pub enum Locale {
     Es,
     Pt,
     Ru,
+    De,
 }
 
 impl Locale {
     pub const DEFAULT: Self = Self::En;
-    pub const ALL: [Self; 5] = [Self::En, Self::Ja, Self::Es, Self::Pt, Self::Ru];
+    pub const ALL: [Self; 6] = [Self::En, Self::Ja, Self::Es, Self::Pt, Self::Ru, Self::De];
 
     /// The BCP 47 language tag used in catalogs and the config file.
     #[must_use]
@@ -30,6 +31,7 @@ impl Locale {
             Self::Es => "es",
             Self::Pt => "pt",
             Self::Ru => "ru",
+            Self::De => "de",
         }
     }
 
@@ -51,6 +53,7 @@ impl Locale {
             Self::Es => &["es-ES", "es-419"],
             Self::Pt => &["pt-BR"],
             Self::Ru => &["ru"],
+            Self::De => &["de"],
         }
     }
 }
@@ -154,6 +157,10 @@ macro_rules! catalogs {
             (
                 $crate::locale::Locale::Ru,
                 include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/ru.ftl")),
+            ),
+            (
+                $crate::locale::Locale::De,
+                include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/de.ftl")),
             ),
         ]
     };
