@@ -1,10 +1,11 @@
 //! The server the API runs on: what is limited before a request is even read.
 //!
 //! `axum::serve` accepts every connection and waits as long as a client likes for its headers, so idle or trickling connections could hold the API busy.
-//! Here the connection count is capped, connections over the cap are closed at once, and clients too slow to send headers are cut off.
+//! Here the connection count is capped, overall and for each client address, connections over a cap are closed at once, and clients too slow to send headers are cut off.
 
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
@@ -26,6 +27,9 @@ pub struct ServerLimits {
     pub max_connections: usize,
     /// How long a client has to send a request's headers (also between two requests on one connection).
     pub header_timeout: Duration,
+    /// Connections served at once for one client address, so a single client cannot take every
+    /// place and lock out the health probes and the operators.
+    pub max_per_address: usize,
 }
 
 impl Default for ServerLimits {
@@ -33,6 +37,50 @@ impl Default for ServerLimits {
         Self {
             max_connections: 256,
             header_timeout: Duration::from_secs(10),
+            max_per_address: 64,
+        }
+    }
+}
+
+/// The connections open for each client address.
+struct PerAddress {
+    open: Mutex<HashMap<IpAddr, usize>>,
+    max: usize,
+}
+
+/// One connection of an address; gives its place back when dropped.
+struct AddressPlace {
+    table: Arc<PerAddress>,
+    address: IpAddr,
+}
+
+impl PerAddress {
+    fn take(table: &Arc<Self>, address: IpAddr) -> Option<AddressPlace> {
+        let mut open = table.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = open.entry(address).or_insert(0);
+        if *count >= table.max {
+            return None;
+        }
+        *count += 1;
+        Some(AddressPlace {
+            table: Arc::clone(table),
+            address,
+        })
+    }
+}
+
+impl Drop for AddressPlace {
+    fn drop(&mut self) {
+        let mut open = self
+            .table
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = open.get_mut(&self.address) {
+            *count -= 1;
+            if *count == 0 {
+                open.remove(&self.address);
+            }
         }
     }
 }
@@ -48,6 +96,10 @@ pub async fn serve(
     shutdown: CancellationToken,
 ) {
     let permits = Arc::new(Semaphore::new(limits.max_connections));
+    let per_address = Arc::new(PerAddress {
+        open: Mutex::new(HashMap::new()),
+        max: limits.max_per_address,
+    });
     let connections = TaskTracker::new();
     let full_log = closure_core::throttle::LogGate::new(LOG_EVERY);
     let mut protocol = http1::Builder::new();
@@ -70,8 +122,21 @@ pub async fn serve(
                 continue;
             }
         };
+        let Some(place) = PerAddress::take(&per_address, peer.ip()) else {
+            drop(stream);
+            if let Some(held_back) = full_log.pass() {
+                tracing::warn!(
+                    held_back,
+                    address = %peer.ip(),
+                    max = limits.max_per_address,
+                    "too many connections from one address; refusing new ones"
+                );
+            }
+            continue;
+        };
         let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
             drop(stream);
+            drop(place);
             if let Some(held_back) = full_log.pass() {
                 tracing::warn!(
                     held_back,
@@ -87,6 +152,7 @@ pub async fn serve(
         let shutdown = shutdown.clone();
         connections.spawn(async move {
             let _permit = permit;
+            let _place = place;
             let service = service_fn(move |mut request: hyper::Request<Incoming>| {
                 request
                     .extensions_mut()
@@ -169,6 +235,7 @@ mod tests {
         let server = start(ServerLimits {
             max_connections: 8,
             header_timeout: Duration::from_millis(200),
+            max_per_address: 8,
         })
         .await;
         let mut stream = TcpStream::connect(server.address).await.unwrap();
@@ -191,6 +258,7 @@ mod tests {
         let server = start(ServerLimits {
             max_connections: 2,
             header_timeout: Duration::from_secs(30),
+            max_per_address: 2,
         })
         .await;
         // Two connections that say nothing hold the two places.
@@ -216,5 +284,39 @@ mod tests {
         }
         assert!(answered, "a freed place is used again");
         drop(second);
+    }
+
+    /// Opens a connection from `source` (another loopback address is another client).
+    async fn connect_from(source: &str, server: SocketAddr) -> TcpStream {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket
+            .bind(SocketAddr::new(source.parse().unwrap(), 0))
+            .unwrap();
+        socket.connect(server).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn one_address_cannot_take_every_place() {
+        let server = start(ServerLimits {
+            max_connections: 8,
+            header_timeout: Duration::from_secs(30),
+            max_per_address: 2,
+        })
+        .await;
+        // One client holds its two places and is refused a third.
+        let held = [
+            connect_from("127.0.0.2", server.address).await,
+            connect_from("127.0.0.2", server.address).await,
+        ];
+        let mut third = connect_from("127.0.0.2", server.address).await;
+        let mut buffer = [0_u8; 16];
+        let read = tokio::time::timeout(Duration::from_secs(5), third.read(&mut buffer))
+            .await
+            .expect("the third connection is closed at once");
+        assert!(matches!(read, Ok(0) | Err(_)));
+
+        // Another client, such as a health probe, is still served.
+        assert!(get_root(server.address).await.is_some());
+        drop(held);
     }
 }
