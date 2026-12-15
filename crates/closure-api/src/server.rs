@@ -20,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tower::Service;
 
+use crate::auth::allowance_key;
+
 /// How the server limits connections.
 #[derive(Debug, Clone, Copy)]
 pub struct ServerLimits {
@@ -27,8 +29,9 @@ pub struct ServerLimits {
     pub max_connections: usize,
     /// How long a client has to send a request's headers (also between two requests on one connection).
     pub header_timeout: Duration,
-    /// Connections served at once for one client address, so a single client cannot take every
-    /// place and lock out the health probes and the operators.
+    /// Connections served at once for one client address (an IPv6 client by its /64, whose host part
+    /// is its own to choose), so a single client cannot take every place and lock out the health
+    /// probes and the operators.
     pub max_per_address: usize,
 }
 
@@ -122,7 +125,7 @@ pub async fn serve(
                 continue;
             }
         };
-        let Some(place) = PerAddress::take(&per_address, peer.ip()) else {
+        let Some(place) = PerAddress::take(&per_address, allowance_key(peer.ip())) else {
             drop(stream);
             if let Some(held_back) = full_log.pass() {
                 tracing::warn!(

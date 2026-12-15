@@ -56,7 +56,7 @@ impl Window {
 const OVERFLOW: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
 
 /// Allowance key of an address: an IPv6 client is counted by its /64, since its host part is its own to choose.
-fn allowance_key(address: IpAddr) -> IpAddr {
+pub(crate) fn allowance_key(address: IpAddr) -> IpAddr {
     match address {
         IpAddr::V4(_) => address,
         IpAddr::V6(address) => {
