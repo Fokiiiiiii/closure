@@ -61,6 +61,11 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
 }
 
+/// A context-menu name may have capitals and spaces; Discord only bounds its length.
+fn valid_menu_name(name: &str) -> bool {
+    (1..=32).contains(&name.chars().count())
+}
+
 fn valid_description(text: &str) -> bool {
     (1..=100).contains(&text.chars().count())
 }
@@ -372,7 +377,7 @@ fn context_command(
         ContextKind::Message => CommandType::Message,
     };
     CommandBuilder::new(&spec.name, "", kind)
-        .name_localizations(localizer.names(&format!("command-{}", spec.name)))
+        .name_localizations(localizer.localized(&format!("command-{}", spec.name), valid_menu_name))
         .contexts([InteractionContextType::Guild])
         .validate()
         .map(CommandBuilder::build)
@@ -685,6 +690,25 @@ subcommand-warn-list = 一覧
         assert_eq!(commands[0].name, "report");
         assert_eq!(commands[0].description, "");
         assert!(commands[0].options.is_empty());
+    }
+
+    #[test]
+    fn context_command_names_may_have_capitals_and_spaces_but_not_too_many_characters() {
+        let manifest = ModuleManifest::new(ModuleId::new("warn").unwrap(), "warn", "0.1.0")
+            .context_command(ContextCommandSpec {
+                name: "report".into(),
+                kind: ContextKind::Message,
+            });
+        let module: Arc<dyn Module> = Arc::new(StubModule(manifest));
+        let registry = ModuleRegistry::new(vec![module]).unwrap();
+        let named = |ja: &str| {
+            let commands = build_commands(&registry, &translator(EN, ja)).unwrap();
+            commands[0].name_localizations.clone()
+        };
+        let spaced = named("command-report = Report This Message");
+        assert_eq!(spaced.unwrap()["ja"], "Report This Message");
+        let long = named(&format!("command-report = {}", "a".repeat(33)));
+        assert!(unlocalized(long.as_ref()));
     }
 
     #[test]
