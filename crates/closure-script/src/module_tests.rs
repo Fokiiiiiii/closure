@@ -544,3 +544,64 @@ async fn slow_host_call_times_out_without_blocking_tokio_worker() {
     assert!(module.on_event(&ctx, &event()).await.is_err());
     assert!(start.elapsed() < Duration::from_millis(500));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_discord_in_one_guild_leaves_the_script_on_in_the_others() {
+    let runtime = Arc::new(FakeRuntime::new(|input, host, _| {
+        if input.to_string().contains("\"1\"") || input.to_string().contains(":1") {
+            let _ = host.execute(send(2, "slow"));
+        }
+        Ok(json!([]))
+    }));
+    let (module, ctx, api) = setup(runtime, vec![Capability::SendMessages], Limits::default());
+    let mut slow = ctx.clone();
+    slow.api = ApiClient::new(Arc::new(SlowApi), CapabilitySet::all(), ctx.module.clone())
+        .scoped_to(ctx.guild_id);
+    let other = GuildId::new(2);
+    let mut other_ctx = ctx.clone();
+    other_ctx.guild_id = other;
+    other_ctx.api = ApiClient::new(api, CapabilitySet::all(), ctx.module.clone()).scoped_to(other);
+    for _ in 0..8 {
+        assert!(module.on_event(&slow, &event()).await.is_err());
+        module
+            .on_event(&other_ctx, &Event::ConfigChanged { guild_id: other })
+            .await
+            .unwrap();
+    }
+}
+
+/// Calls that waited for a worker until it was too late do not switch the script off either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calls_that_never_got_a_worker_are_no_failure_of_the_script() {
+    let runtime = Arc::new(FakeRuntime::new(|input, _, _| {
+        if input.to_string().contains("\"1\"") {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        Ok(json!([]))
+    }));
+    let limits = Limits {
+        wall_ms: 100,
+        workers: 1,
+        ..Limits::default()
+    };
+    let (module, ctx, api) = setup(runtime, vec![], limits);
+    let module = Arc::new(module);
+    let other = GuildId::new(2);
+    let mut other_ctx = ctx.clone();
+    other_ctx.guild_id = other;
+    other_ctx.api = ApiClient::new(api, CapabilitySet::all(), ctx.module.clone()).scoped_to(other);
+    for _ in 0..4 {
+        let (busy, slow_ctx) = (Arc::clone(&module), ctx.clone());
+        let slow = tokio::spawn(async move { busy.on_event(&slow_ctx, &event()).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let waited = module
+            .on_event(&other_ctx, &Event::ConfigChanged { guild_id: other })
+            .await;
+        assert!(
+            matches!(waited, Err(closure_core::error::ModuleError::Discord(_))),
+            "{waited:?}"
+        );
+        let _ = slow.await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+}

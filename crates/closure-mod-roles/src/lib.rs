@@ -14,7 +14,7 @@ use closure_core::storage::Store;
 use closure_core::subscription::Flow;
 use closure_sdk::{
     Args, Command, CommandArgs, CommandCx, ComponentCx, CoreError, Intents, Level, ModuleBuilder,
-    ModuleError, PermissionSpec, SdkModule, Subscription, UserError,
+    ModuleError, PermissionSpec, SdkModule, Subscription, UserError, staff,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -97,6 +97,17 @@ async fn restricted(ctx: &EventContext, role: RoleId) -> bool {
         .unwrap_or(true)
 }
 
+/// Whoever lists a role in the settings makes nobody a moderator by it: a role with a moderator's
+/// powers is not one to take by oneself, whenever it got them.
+async fn may_be_taken(ctx: &EventContext, role: RoleId) -> Result<(), UserError> {
+    match staff::is_powerful_role(ctx, role).await {
+        Ok(Some(false)) => Ok(()),
+        Ok(Some(true)) => Err(UserError::message("roles-self-too-powerful")),
+        Ok(None) => Err(UserError::message("roles-not-found")),
+        Err(_) => Err(UserError::message("roles-unavailable")),
+    }
+}
+
 async fn self_service(cx: &CommandCx, role: RoleId, give: bool) -> Result<(), UserError> {
     let config: Config = cx.config()?;
     if !config.allows(role) {
@@ -104,6 +115,9 @@ async fn self_service(cx: &CommandCx, role: RoleId, give: bool) -> Result<(), Us
     }
     if restricted(cx.ctx(), role).await {
         return Err(UserError::message("roles-restricted"));
+    }
+    if give {
+        may_be_taken(cx.ctx(), role).await?;
     }
     let reason = Reason::new(cx.t("roles-reason-self", &Args::new())).map_err(|e| problem(&e))?;
     let (guild, user) = (cx.guild_id(), cx.user().id);
@@ -249,6 +263,9 @@ async fn toggle(cx: ComponentCx) -> Result<(), UserError> {
         return Err(UserError::message("roles-restricted"));
     }
     let has = cx.click().roles.contains(&role);
+    if !has {
+        may_be_taken(cx.ctx(), role).await?;
+    }
     let reason = Reason::new(cx.t("roles-reason-self", &Args::new())).map_err(|e| problem(&e))?;
     let (guild, user) = (cx.guild_id(), cx.user().id);
     let result = if has {
@@ -423,7 +440,7 @@ async fn reaction(ctx: EventContext, event: Event) -> Result<Flow, ModuleError> 
     }
     // The same permission as the command and the button: a member it is denied to gets nothing
     // from a reaction either. Taking a role back needs no permission.
-    if give && !may_pick(&ctx, info.user_id).await {
+    if give && (!may_pick(&ctx, info.user_id).await || may_be_taken(&ctx, role).await.is_err()) {
         return Ok(Flow::Continue);
     }
     let reason = Reason::new(ctx.t_in(ctx.locale, "roles-reason-reaction", &Args::new()))?;

@@ -80,13 +80,24 @@ impl GuildDirectory for FakeDirectory {
                 parent_id: None,
                 position: 0,
             }],
-            roles: vec![Role {
-                id: "6".into(),
-                name: "member".into(),
-                color: 42,
-                position: 1,
-                managed: false,
-            }],
+            roles: vec![
+                Role {
+                    id: "6".into(),
+                    name: "member".into(),
+                    color: 42,
+                    position: 1,
+                    managed: false,
+                    permissions: 0,
+                },
+                Role {
+                    id: "900".into(),
+                    name: "admin".into(),
+                    color: 42,
+                    position: 2,
+                    managed: false,
+                    permissions: 8,
+                },
+            ],
         })
     }
 }
@@ -696,7 +707,7 @@ async fn dashboard_guilds_and_directory(pool: PgPool) {
     assert_eq!(directory.status, StatusCode::OK);
     assert_eq!(
         directory.json(),
-        json!({ "channels": [{ "id": "5", "name": "general", "kind": "text", "parent_id": null, "position": 0 }], "roles": [{ "id": "6", "name": "member", "color": 42, "position": 1, "managed": false }] })
+        json!({ "channels": [{ "id": "5", "name": "general", "kind": "text", "parent_id": null, "position": 0 }], "roles": [{ "id": "6", "name": "member", "color": 42, "position": 1, "managed": false }, { "id": "900", "name": "admin", "color": 42, "position": 2, "managed": false }] })
     );
     assert_eq!(
         send(&app.router, call(Method::GET, "/v1/guilds/43/directory"))
@@ -2348,4 +2359,27 @@ async fn ticket_history_is_paged_and_each_detail_page_checks_panel_access(pool: 
     )
     .await;
     assert_eq!(out_of_range.status, StatusCode::BAD_REQUEST);
+}
+
+/// A role nobody listed in the permissions can still be the one that rules the server.
+#[sqlx::test(migrations = "../closure-db/migrations")]
+async fn an_editor_cannot_offer_a_role_that_rules_the_server(pool: PgPool) {
+    let app = app(pool).await;
+    let permissions = "permissions: { roles: { '5': admin, '6': owner, '7': trusted }, keys: { dashboard.edit: { allow: { roles: [8] } } } }\n";
+    assert_eq!(
+        send(&app.router, put(42, "0", permissions)).await.status,
+        StatusCode::OK
+    );
+    let document = |role: u64| {
+        format!(
+            "{permissions}modules:\n  automod:\n    config:\n      rules:\n        example:\n          triggers: [{{ type: words, words: [spam] }}]\n          actions: [{{ do: add_roles, roles: ['{role}'] }}]\n"
+        )
+    };
+    let editor = |revision: &str, role: u64| {
+        put(42, revision, &document(role)).header("x-closure-actor", "2")
+    };
+    let refused = send(&app.router, editor("1", 900)).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.text);
+    let ordinary = send(&app.router, editor("1", 901)).await;
+    assert_eq!(ordinary.status, StatusCode::OK, "{}", ordinary.text);
 }

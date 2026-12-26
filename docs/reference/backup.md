@@ -48,6 +48,10 @@ Recreate roles and channels the server lacks
 - Japanese name: `復元`
 - Japanese description: 足りないロールとチャンネルを作り直す
 
+| Option | Japanese name | Type | Required | Limits | Description |
+|---|---|---|---|---|---|
+| `backup` | backup | integer | no | min 1; max 8 | Which backup, by its number in /backup info; the newest when left out |
+
 ## Configuration
 
 Set under `modules.backup.config` in a server's configuration; see [configuration](../configuration.md).

@@ -33,7 +33,9 @@ impl AuditEntry {
 }
 
 /// The audit log action of the change an event reports, and the id it names as the target. `None` for an
-/// event that is not a change of a named target, or whose kind the configuration leaves out.
+/// event that is not a change of a named target, or whose kind the configuration leaves out. A voice
+/// disconnect or move is not looked up: Discord's entry says how many members were moved, not whom, and
+/// a log that names somebody for a member who hung up by themselves is worse than one without a name.
 fn audited_change(config: &Config, event: &Event) -> Option<(AuditLogEventType, u64)> {
     let change = match event {
         Event::MemberLeft { user, .. } if config.member_leaves => {
@@ -45,18 +47,6 @@ fn audited_change(config: &Config, event: &Event) -> Option<(AuditLogEventType, 
         Event::BanRemoved { user, .. } if config.bans => {
             (AuditLogEventType::MemberBanRemove, user.id.get())
         }
-        Event::VoiceStateChanged {
-            user,
-            before: Some(_),
-            after: None,
-            ..
-        } if config.voice => (AuditLogEventType::MemberDisconnect, user.id.get()),
-        Event::VoiceStateChanged {
-            user,
-            before: Some(_),
-            after: Some(_),
-            ..
-        } if config.voice => (AuditLogEventType::MemberMove, user.id.get()),
         Event::ChannelCreated(channel) if config.channels => {
             (AuditLogEventType::ChannelCreate, channel.id.get())
         }
@@ -364,9 +354,8 @@ pub(crate) async fn deletion_audit_of(
     })
 }
 
-/// The audit log entry of a bulk delete of `count` messages in `channel`, when there is one. Discord names
-/// the channel and the number of messages in the entry, not the messages themselves. The documentation
-/// does not promise the channel for a bulk delete, so an entry without it names no one.
+/// The audit log entry of a bulk delete of `count` messages in `channel`, when there is one. The entry has
+/// the channel as its target and the number of messages in its options, not the messages themselves.
 pub(crate) async fn bulk_audit_of(
     ctx: &EventContext,
     channel: ChannelId,
@@ -375,14 +364,15 @@ pub(crate) async fn bulk_audit_of(
     let entries = recent_entries(ctx, AuditLogEventType::MessageBulkDelete).await?;
     let now = ctx.now();
     let entry = entries.iter().find(|entry| {
-        entry.options.as_ref().is_some_and(|options| {
-            options.channel_id == Some(channel)
-                && options
+        entry.target_id.is_some_and(|id| id.get() == channel.get())
+            && entry.options.as_ref().is_some_and(|options| {
+                options
                     .count
                     .as_deref()
                     .and_then(|count| count.parse::<usize>().ok())
                     == Some(count)
-        }) && within_window(now, entry)
+            })
+            && within_window(now, entry)
     })?;
     Some(AuditEntry {
         by: entry.user_id,

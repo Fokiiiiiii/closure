@@ -1346,6 +1346,7 @@ impl<'a> Punisher<'a> {
             .scheduler()
             .job("untimeout", &lift)?
             .key(&untimeout_key(target))
+            .until_done()
             .after(after)
             .await
     }
@@ -1369,6 +1370,7 @@ impl<'a> Punisher<'a> {
             .scheduler()
             .job("vc_unmute", &lift)?
             .key(&voice_key(target))
+            .until_done()
             .after(duration)
             .await
     }
@@ -1686,6 +1688,7 @@ async fn schedule_unban(
             },
         )?
         .key(&unban_key(user))
+        .until_done()
         .after(after)
         .await
 }
@@ -1803,6 +1806,7 @@ async fn reschedule<T: Serialize>(
         .job(name, payload)
         .map_err(|error| ModuleError::other(error.to_string()))?
         .key(key)
+        .until_done()
         .after(after)
         .await
         .map_err(|error| ModuleError::other(error.to_string()))
@@ -2619,6 +2623,7 @@ async fn end_voice_mute(cx: JobCx) -> Result<(), ModuleError> {
             .job("vc_unmute", &payload)
             .map_err(|error| ModuleError::other(error.to_string()))?
             .key(&voice_key(user))
+            .until_done()
             .after(POSTPONE)
             .await
             .map_err(|error| ModuleError::other(error.to_string())),

@@ -64,8 +64,8 @@ back to `log_channel` when configured; otherwise the error is returned without r
 - **Text in code blocks.** Message text, topics, nicknames and sticker descriptions are shown in code
   blocks, so they read as written and cannot format the entry around them.
 - **Who made a change.** Channels, roles, a member's roles, nickname and timeout, emojis, stickers, stages,
-  threads, bans, unbans, and a voice disconnect or move show who made the change and the reason they gave,
-  from the audit log. A kick shows as a kick, not as a departure. The audit log is read for the newest
+  threads, bans and unbans show who made the change and the reason they gave, from the audit log. A voice
+  disconnect or move shows no name: Discord's entry says how many members were moved, not whom. A kick shows as a kick, not as a departure. The audit log is read for the newest
   entry of the same kind that names the same target and is less than a minute old; that minute is an
   assumption, not measured. Updates are attributed only when their available changed values match;
   some complex changes therefore show no name. A change the member made to themselves, or one Discord made, shows no name.
@@ -74,8 +74,7 @@ back to `log_channel` when configured; otherwise the error is returned without r
   not say which message was deleted, so a moderator's deletion of another message by the same author in
   the same channel within the minute can be named for the author's own deletion; and the message history
   must hold the message to know its author. A bulk delete shows who made it when the audit log has an
-  entry for the same channel and the same number of messages; Discord's documentation does not promise
-  the channel in a bulk delete entry, so an entry without it shows no name. Reading the
+  entry for the same channel and the same number of messages. Reading the
   audit log needs the bot to view it: without that, entries are still posted, without who made the change,
   and the failure is logged. If the audit lookup does not finish within two seconds, the entry is
   posted without who made the change.

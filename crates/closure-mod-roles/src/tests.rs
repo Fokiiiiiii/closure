@@ -392,3 +392,44 @@ async fn an_unping_job_that_finds_a_later_end_waits_for_it() {
     harness.run_due_jobs().await;
     assert!(made_mentionable(&harness, false));
 }
+
+#[tokio::test]
+async fn a_role_with_powers_is_not_for_taking_whatever_the_settings_say() {
+    let harness = harness();
+    harness
+        .api()
+        .set_roles(Id::new(1), vec![role_with(999, 1, 8)]);
+    harness.set_config(serde_json::json!({
+        "self_roles": ["999"],
+        "reaction_roles": [{"channel": "5", "message": "900", "emoji": "✅", "role": "999"}]
+    }));
+    harness
+        .invoke(
+            Invocation::new("role")
+                .subcommand("join")
+                .option("role", role_option(999))
+                .user(7),
+        )
+        .await
+        .unwrap();
+    harness
+        .emit(Event::ReactionAdded(reaction(900, "✅", 7)))
+        .await
+        .unwrap();
+    harness
+        .click(Click::new("roles:toggle:*:999").user(7))
+        .await
+        .unwrap();
+    assert!(!gave(&harness, 7, 999));
+    // Whoever has it may still leave it.
+    harness
+        .invoke(
+            Invocation::new("role")
+                .subcommand("leave")
+                .option("role", role_option(999))
+                .user(7),
+        )
+        .await
+        .unwrap();
+    assert!(took(&harness, 7, 999));
+}

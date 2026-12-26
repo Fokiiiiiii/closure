@@ -11,6 +11,10 @@ pub const EMAIL_QUOTA_PER_ACCOUNT: i64 = 10;
 /// For the whole service, per window.
 pub const EMAIL_QUOTA_GLOBAL: i64 = 2000;
 pub const EMAIL_QUOTA_WINDOW_SECONDS: i64 = 24 * 60 * 60;
+/// How long a mail counts as on its way: longer than the mail server is waited for.
+const EMAIL_SEND_LEASE_SECONDS: i64 = 30;
+/// The pause after a mail that could not be sent, before the same request may try again.
+const EMAIL_RETRY_SECONDS: i64 = 5;
 /// Keeps in-app notifications and finished or abandoned outbox rows.
 const NOTIFICATION_RETENTION: &str = "365 days";
 
@@ -526,6 +530,53 @@ async fn reserve_email_send(
     Ok(exceeded)
 }
 
+/// Copies of one request all come here: one of them sends, and it counts like any mail.
+async fn resume_email_send(
+    tx: &mut Transaction<'_, Postgres>,
+    user: i64,
+    current: &StoredNotificationPreferences,
+    payload: Vec<u8>,
+    request: &EmailVerificationRequest,
+) -> Result<EmailRequestOutcome, DbError> {
+    let started: Option<i64> = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM
+                COALESCE(email_send_started_at, email_requested_at))::BIGINT
+         FROM ticket_notification_preferences WHERE user_id = $1",
+    )
+    .bind(user)
+    .fetch_one(&mut **tx)
+    .await?;
+    let pause = if current.email_send_state == "failed" {
+        EMAIL_RETRY_SECONDS
+    } else {
+        EMAIL_SEND_LEASE_SECONDS
+    };
+    let elapsed = started.map_or(pause, |started| {
+        request.now.saturating_sub(started).clamp(0, pause)
+    });
+    if elapsed < pause {
+        return Ok(EmailRequestOutcome::Cooldown {
+            retry_after_seconds: u64::try_from(pause - elapsed).unwrap_or(1),
+        });
+    }
+    if let Some(scope) = reserve_email_send(tx, user, &request.recipient_hash).await? {
+        return Ok(EmailRequestOutcome::QuotaExceeded { scope });
+    }
+    sqlx::query(
+        "UPDATE ticket_notification_preferences
+         SET email_send_state = 'queued', email_send_started_at = to_timestamp($2)
+         WHERE user_id = $1",
+    )
+    .bind(user)
+    .bind(request.now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(EmailRequestOutcome::Resume {
+        revision: current.revision,
+        payload,
+    })
+}
+
 async fn bump_revision(tx: &mut Transaction<'_, Postgres>, user_id: i64) -> Result<i64, DbError> {
     Ok(sqlx::query_scalar(
         "UPDATE ticket_notification_preferences
@@ -796,11 +847,9 @@ impl Db {
             let resumable =
                 live && matches!(current.email_send_state.as_str(), "queued" | "failed");
             if let (true, Some(payload)) = (resumable, current.email_payload_ciphertext.clone()) {
+                let outcome = resume_email_send(&mut tx, user, &current, payload, &request).await?;
                 tx.commit().await?;
-                return Ok(EmailRequestOutcome::Resume {
-                    revision: current.revision,
-                    payload,
-                });
+                return Ok(outcome);
             }
         }
 
@@ -837,6 +886,7 @@ impl Db {
                  email_code_sent_at = NULL,
                  email_send_state = 'queued',
                  email_payload_ciphertext = $9,
+                 email_send_started_at = to_timestamp($6),
                  email_requested_at = to_timestamp($6),
                  last_email_request_key = $7,
                  last_email_request_fingerprint = $8,
@@ -1456,6 +1506,44 @@ mod tests {
         .unwrap()
     }
 
+    /// Whoever sends one request many times gets one mail on its way, and no more than the quota.
+    #[sqlx::test(migrations = false)]
+    async fn copies_of_one_request_send_one_at_a_time_and_within_the_quota(pool: PgPool) {
+        let db = database(pool).await;
+        let EmailRequestOutcome::Started { .. } = start(&db, 7, 0, "req-1", 3, 1_000).await else {
+            panic!("the first request starts");
+        };
+        for _ in 0..5 {
+            let copy = start(&db, 7, 0, "req-1", 3, 1_000).await;
+            assert!(
+                matches!(
+                    copy,
+                    EmailRequestOutcome::Cooldown {
+                        retry_after_seconds: 30
+                    }
+                ),
+                "a mail is on its way: {copy:?}"
+            );
+        }
+        let mut sends = 1;
+        for round in 1..20 {
+            db.mark_email_verification_failed(7, "req-1").await.unwrap();
+            let now = 1_000 + round * 10;
+            for _ in 0..3 {
+                match start(&db, 7, 0, "req-1", 3, now).await {
+                    EmailRequestOutcome::Resume { .. } => sends += 1,
+                    EmailRequestOutcome::Cooldown { .. }
+                    | EmailRequestOutcome::QuotaExceeded { .. } => {}
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+        assert_eq!(
+            sends,
+            EMAIL_QUOTA_PER_RECIPIENT.min(EMAIL_QUOTA_PER_ACCOUNT)
+        );
+    }
+
     #[sqlx::test(migrations = false)]
     async fn an_unsent_request_resumes_with_the_stored_payload_when_replayed(pool: PgPool) {
         let db = database(pool).await;
@@ -1464,7 +1552,7 @@ mod tests {
             panic!("the first request starts");
         };
         // The process stopped before the code was delivered; the same request arrives again.
-        let replay = start(&db, 7, revision, "req-1", 3, 1_005).await;
+        let replay = start(&db, 7, revision, "req-1", 3, 1_045).await;
         let EmailRequestOutcome::Resume {
             revision: resumed_revision,
             payload,

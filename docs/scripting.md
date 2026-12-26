@@ -82,7 +82,9 @@ stopped. For scripts that is not acceptable, so:
 - **concurrency**: a script runs at most N calls at once (default 4); the rest wait with a short
   queue and are dropped when it is full. A busy rejection does not count as a script failure;
 - **circuit breaker**: a script that is aborted or fails five times in a minute is disabled until
-  restart, with one error log. The bot never retries a disabled script; `/ping` does not display it.
+  restart, with one error log. A script that waited for Discord past its deadline fails in that guild
+  only, and an event that found no free worker in time is no failure of the script. The bot never
+  retries a disabled script; `/ping` does not display it.
 
 Every number is a ceiling the host owns; `limits` in the manifest can only lower them.
 

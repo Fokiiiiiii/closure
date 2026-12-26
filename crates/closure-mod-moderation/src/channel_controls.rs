@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use closure_core::action::{Action, ChannelPatch, Outcome, OverwriteSpec, OverwriteTarget};
+use closure_core::error::DiscordError;
 use closure_sdk::duration::{TimeStyle, timestamp};
 use closure_sdk::{
     Args, ChannelId, CommandArgs, CommandCx, Event, EventContext, Flow, GuildId, JobCx,
@@ -95,6 +96,7 @@ async fn schedule(
         .job(job, &channel)
         .map_err(failure)?
         .key(key)
+        .until_done()
         .at(until)
         .await
         .map_err(failure)
@@ -251,21 +253,9 @@ pub(crate) async fn lock(cx: CommandCx, args: Lock) -> Result<(), UserError> {
     let _guard = gate.lock().await;
     let key = key("lock", id);
     let info = channel(cx.ctx(), id).await?;
-    let target = OverwriteTarget::Role(Id::new(cx.guild_id().get()));
-    let existing = info
-        .permission_overwrites
-        .as_deref()
-        .ok_or_else(|| failure("channel overwrites are unavailable"))?
-        .iter()
-        .find(|item| {
-            item.kind == PermissionOverwriteType::Role && item.id.get() == cx.guild_id().get()
-        })
-        .map(|item| OverwriteSpec {
-            target,
-            allow: item.allow,
-            deny: item.deny,
-        });
+    let existing = everyone_overwrite(cx.ctx(), &info)?;
     let saved = cx.store().get::<SavedLock>(&key).await?;
+    let fresh = saved.is_none();
     let original = saved.map_or_else(|| existing.clone(), |saved| saved.original);
     let until = duration
         .map(|duration| {
@@ -280,23 +270,30 @@ pub(crate) async fn lock(cx: CommandCx, args: Lock) -> Result<(), UserError> {
         cx.scheduler().cancel(&key).await?;
     }
     cx.store().set(&key, &SavedLock { original, until }).await?;
-    let bits = Permissions::SEND_MESSAGES
-        | Permissions::SEND_MESSAGES_IN_THREADS
-        | Permissions::ADD_REACTIONS;
     let mut overwrite = existing.unwrap_or(OverwriteSpec {
-        target,
+        target: OverwriteTarget::Role(Id::new(cx.guild_id().get())),
         allow: Permissions::empty(),
         deny: Permissions::empty(),
     });
-    overwrite.allow.remove(bits);
-    overwrite.deny.insert(bits);
-    cx.api()
+    overwrite.allow.remove(locked());
+    overwrite.deny.insert(locked());
+    let applied = cx
+        .api()
         .execute(Action::SetPermissionOverwrite {
             channel_id: id,
             overwrite,
             reason: audit_reason(&cx, &name, args.reason.as_deref()),
         })
-        .await?;
+        .await;
+    if let Err(error) = applied {
+        // Nothing was locked: a record left behind would give an old state back at a later unlock.
+        // A failure that may have come after Discord made the change keeps it, so that unlock works.
+        if fresh && !error.is_retryable() {
+            cx.store().delete(&key).await?;
+            cx.scheduler().cancel(&key).await?;
+        }
+        return Err(error.into());
+    }
     log(
         cx.ctx(),
         &actor(&cx, &name),
@@ -319,23 +316,74 @@ pub(crate) async fn lock(cx: CommandCx, args: Lock) -> Result<(), UserError> {
     .await
 }
 
+/// The permissions a lock takes from everyone, and the only ones its end gives back.
+fn locked() -> Permissions {
+    Permissions::SEND_MESSAGES | Permissions::SEND_MESSAGES_IN_THREADS | Permissions::ADD_REACTIONS
+}
+
+/// The overwrite of everyone on a channel, as it is now.
+fn everyone_overwrite(
+    ctx: &EventContext,
+    info: &twilight_model::channel::Channel,
+) -> Result<Option<OverwriteSpec>, ModuleError> {
+    Ok(info
+        .permission_overwrites
+        .as_deref()
+        .ok_or_else(|| failure("channel overwrites are unavailable"))?
+        .iter()
+        .find(|item| {
+            item.kind == PermissionOverwriteType::Role && item.id.get() == ctx.guild_id.get()
+        })
+        .map(|item| OverwriteSpec {
+            target: OverwriteTarget::Role(Id::new(ctx.guild_id.get())),
+            allow: item.allow,
+            deny: item.deny,
+        }))
+}
+
+/// Whether a timed change ends because its channel is gone: there is nothing left to put back.
+fn channel_gone(error: &ModuleError) -> bool {
+    matches!(error, ModuleError::Discord(DiscordError::NotFound))
+}
+
+/// Gives back what the lock took, and nothing else: whatever was changed on the channel while it was
+/// locked stays, so that a channel hidden meanwhile is not opened to everyone.
 async fn restore_overwrite(
     ctx: &EventContext,
     id: ChannelId,
     saved: SavedLock,
     reason: Reason,
 ) -> Result<(), ModuleError> {
-    let action = match saved.original {
-        Some(overwrite) => Action::SetPermissionOverwrite {
+    let info = channel(ctx, id).await?;
+    let target = OverwriteTarget::Role(Id::new(ctx.guild_id.get()));
+    let (allow, deny) = everyone_overwrite(ctx, &info)?
+        .map_or((Permissions::empty(), Permissions::empty()), |now| {
+            (now.allow, now.deny)
+        });
+    let had_overwrite = saved.original.is_some();
+    let (before_allow, before_deny) = saved
+        .original
+        .map_or((Permissions::empty(), Permissions::empty()), |original| {
+            (original.allow, original.deny)
+        });
+    let allow = (allow - locked()) | (before_allow & locked());
+    let deny = (deny - locked()) | (before_deny & locked());
+    let action = if had_overwrite || !(allow | deny).is_empty() {
+        Action::SetPermissionOverwrite {
             channel_id: id,
-            overwrite,
+            overwrite: OverwriteSpec {
+                target,
+                allow,
+                deny,
+            },
             reason,
-        },
-        None => Action::DeletePermissionOverwrite {
+        }
+    } else {
+        Action::DeletePermissionOverwrite {
             channel_id: id,
-            target: OverwriteTarget::Role(Id::new(ctx.guild_id.get())),
+            target,
             reason,
-        },
+        }
     };
     ctx.api.execute(action).await?;
     ctx.store()
@@ -387,13 +435,20 @@ pub(crate) async fn restore_slowmode(cx: JobCx) -> Result<(), ModuleError> {
         if saved.until > cx.now() {
             return schedule(cx.ctx(), "channel_restore_slowmode", &key, id, saved.until).await;
         }
-        edit(
+        let restored = edit(
             cx.ctx(),
             id,
             saved.original,
             Reason::truncated(&cx.ctx().t("channel-action-reason")),
         )
-        .await?;
+        .await;
+        if let Err(error) = restored {
+            if channel_gone(&error) {
+                cx.store().delete(&key).await.map_err(failure)?;
+                return Ok(());
+            }
+            return Err(error);
+        }
         cx.store().delete(&key).await.map_err(failure)?;
         log(
             cx.ctx(),
@@ -421,13 +476,20 @@ pub(crate) async fn restore_lock(cx: JobCx) -> Result<(), ModuleError> {
         if until > cx.now() {
             return schedule(cx.ctx(), "channel_restore_lock", &key, id, until).await;
         }
-        restore_overwrite(
+        let restored = restore_overwrite(
             cx.ctx(),
             id,
             saved,
             Reason::truncated(&cx.ctx().t("channel-action-reason")),
         )
-        .await?;
+        .await;
+        if let Err(error) = restored {
+            if channel_gone(&error) {
+                cx.store().delete(&key).await.map_err(failure)?;
+                return Ok(());
+            }
+            return Err(error);
+        }
         log(
             cx.ctx(),
             &cx.ctx().t("channel-log-system"),

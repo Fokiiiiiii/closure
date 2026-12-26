@@ -1,12 +1,14 @@
 //! A backup of the roles and channels of a server, and a way to bring back what is gone.
 //!
 //! `/backup create` keeps the roles and channels; a daily run keeps them again unless half of them are gone.
+//! The backups before the last one stay for a while, for damage nobody saw in time.
 //! `/backup restore` recreates what is missing; existing items are left alone, so it is safe to run twice.
+//! The host stops a command after some seconds, so a long restore goes on in a job, a few at a time.
 //!
 //! Not kept: role and channel order, member roles, member overwrites, threads, webhooks, messages.
 
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use closure_core::action::{
     Action, ChannelKind, NewChannel, NewRole, Outcome, OverwriteSpec, OverwriteTarget, Reason,
@@ -16,11 +18,11 @@ use closure_core::module::EventContext;
 use closure_core::storage::{Expect, StorageError};
 use closure_core::subscription::Flow;
 use closure_sdk::{
-    Args, Capability, Command, CommandCx, CoreError, JobCx, Level, ModuleBuilder, ModuleError,
-    PermissionSpec, SdkModule, Subscription, UserError, parse_module_config,
+    Args, Capability, Command, CommandArgs, CommandCx, CoreError, JobCx, Level, ModuleBuilder,
+    ModuleError, PermissionSpec, SdkModule, Subscription, UserError, parse_module_config,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use twilight_model::channel::permission_overwrite::PermissionOverwriteType;
 use twilight_model::channel::{Channel, ChannelType};
 use twilight_model::guild::{Permissions, Role};
@@ -29,9 +31,27 @@ const DAILY: &str = "daily";
 const META: &str = "meta";
 /// Held by whoever is saving or restoring, so that two of them never work on the backup at once.
 const LOCK: &str = "lock";
-const LOCK_FOR: Duration = Duration::from_mins(15);
-/// What a restore has made so far, so that one that stopped is carried on, not made again.
+/// Longer than the host lets a command or a job run, so it only outlasts one that was cut off.
+const LOCK_FOR: Duration = Duration::from_mins(1);
+/// The job that carries a restore on.
+const RESTORE: &str = "restore";
+/// The restore that is not finished yet.
+const RUN: &str = "run";
+/// How long a restore that makes nothing more stays unfinished before it is forgotten.
+const RUN_FOR: Duration = Duration::from_hours(1);
+/// How the last restore ended.
+const RESTORED: &str = "restored";
+/// How long one command or job goes on making things; the host stops them at ten seconds.
+const STEP: Duration = Duration::from_secs(5);
+/// What restores have made, one record for each: `now:role:<id in the backup>` holds the new id.
+const NOW_ROLE: &str = "now:role:";
+const NOW_CHANNEL: &str = "now:channel:";
+/// Where a version before kept what a restore had made.
 const PROGRESS: &str = "progress";
+/// The backups before the last one, by generation.
+const OLD: &str = "old:";
+/// How many backups are kept besides the last one: a week of daily ones.
+const KEEP_OLD: usize = 7;
 /// A backup that would hold less than this share of the last one is not taken by itself.
 const SHRINK_LIMIT_PERCENT: usize = 50;
 
@@ -102,20 +122,50 @@ fn stored(error: &closure_core::storage::StorageError) -> ModuleError {
     ModuleError::other(error.to_string())
 }
 
-fn role_key(generation: u64, id: u64) -> String {
+fn role_prefix(generation: u64) -> String {
     if generation == 0 {
-        format!("role:{id}")
+        "role:".to_owned()
     } else {
-        format!("g{generation}:role:{id}")
+        format!("g{generation}:role:")
     }
 }
 
-fn channel_key(generation: u64, id: u64) -> String {
+fn channel_prefix(generation: u64) -> String {
     if generation == 0 {
-        format!("channel:{id}")
+        "channel:".to_owned()
     } else {
-        format!("g{generation}:channel:{id}")
+        format!("g{generation}:channel:")
     }
+}
+
+fn role_key(generation: u64, id: u64) -> String {
+    format!("{}{id}", role_prefix(generation))
+}
+
+fn channel_key(generation: u64, id: u64) -> String {
+    format!("{}{id}", channel_prefix(generation))
+}
+
+/// Every record whose key starts with `prefix`.
+async fn all(ctx: &EventContext, prefix: &str) -> Result<Vec<(String, Value)>, ModuleError> {
+    const PAGE: usize = 1000;
+    let mut found: Vec<(String, Value)> = Vec::new();
+    loop {
+        let page = match found.last() {
+            None => ctx.store().list(prefix, PAGE).await,
+            Some((after, _)) => ctx.store().list_after(prefix, after, PAGE).await,
+        }
+        .map_err(|e| stored(&e))?;
+        let more = page.len() == PAGE;
+        found.extend(page.into_iter().map(|(key, entry)| (key, entry.value)));
+        if !more {
+            return Ok(found);
+        }
+    }
+}
+
+fn read<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ModuleError> {
+    serde_json::from_value(value).map_err(|error| ModuleError::other(error.to_string()))
 }
 
 /// Takes the right to work on the backup; false when someone else has it.
@@ -221,6 +271,27 @@ async fn last(ctx: &EventContext) -> Result<Option<Meta>, ModuleError> {
     ctx.store().get(META).await.map_err(|e| stored(&e))
 }
 
+/// Every backup there is, the newest first.
+async fn kept(ctx: &EventContext) -> Result<Vec<Meta>, ModuleError> {
+    let mut backups: Vec<Meta> = last(ctx).await?.into_iter().collect();
+    let Some(newest) = backups.first().map(|meta| meta.generation) else {
+        return Ok(backups);
+    };
+    let mut old = Vec::new();
+    for (_, value) in all(ctx, OLD).await? {
+        old.push(read::<Meta>(value)?);
+    }
+    // A save that stopped before it was pointed to has named the last backup an old one already.
+    old.retain(|meta| meta.generation < newest);
+    old.sort_by_key(|meta| std::cmp::Reverse(meta.generation));
+    backups.extend(old);
+    Ok(backups)
+}
+
+async fn pending(ctx: &EventContext) -> Result<Option<Run>, ModuleError> {
+    ctx.store().get(RUN).await.map_err(|e| stored(&e))
+}
+
 enum Taken {
     Kept(Meta),
     /// The server holds less than half of what the last backup does: it is left as it is.
@@ -234,7 +305,12 @@ async fn take(ctx: &EventContext, force: bool) -> Result<Taken, ModuleError> {
     if !lock(ctx).await? {
         return Ok(Taken::Busy);
     }
-    let taken = save(ctx, force).await;
+    let taken = match pending(ctx).await {
+        // Half restored, the server is not what a backup should hold.
+        Ok(Some(_)) => Ok(Taken::Busy),
+        Ok(None) => save(ctx, force).await,
+        Err(error) => Err(error),
+    };
     unlock(ctx).await;
     taken
 }
@@ -285,324 +361,439 @@ async fn save(ctx: &EventContext, force: bool) -> Result<Taken, ModuleError> {
         channels: channels.iter().map(|channel| channel.id).collect(),
         generation,
     };
-    store.set(META, &meta).await.map_err(|e| stored(&e))?;
-    // The save before this one is forgotten, now that nothing points to it.
-    if let Some(before) = before {
-        for id in &before.roles {
-            store
-                .delete(&role_key(before.generation, *id))
-                .await
-                .map_err(|e| stored(&e))?;
-        }
-        for id in &before.channels {
-            store
-                .delete(&channel_key(before.generation, *id))
-                .await
-                .map_err(|e| stored(&e))?;
-        }
+    if let Some(before) = &before {
+        store
+            .set(&format!("{OLD}{}", before.generation), before)
+            .await
+            .map_err(|e| stored(&e))?;
     }
+    store.set(META, &meta).await.map_err(|e| stored(&e))?;
+    forget(ctx).await?;
     Ok(Taken::Kept(meta))
 }
 
+/// Deletes the backups past [`KEEP_OLD`], and what restores have made for them.
+async fn forget(ctx: &EventContext) -> Result<(), ModuleError> {
+    let store = ctx.store();
+    let mut backups = kept(ctx).await?;
+    let old = backups.split_off(backups.len().min(KEEP_OLD + 1));
+    if old.is_empty() {
+        return Ok(());
+    }
+    for meta in old {
+        for prefix in [
+            role_prefix(meta.generation),
+            channel_prefix(meta.generation),
+        ] {
+            for (key, _) in all(ctx, &prefix).await? {
+                store.delete(&key).await.map_err(|e| stored(&e))?;
+            }
+        }
+        store
+            .delete(&format!("{OLD}{}", meta.generation))
+            .await
+            .map_err(|e| stored(&e))?;
+    }
+    let made = Made::read(ctx).await?;
+    for (prefix, made, named) in [
+        (
+            NOW_ROLE,
+            &made.roles,
+            backups.iter().flat_map(|meta| &meta.roles).collect(),
+        ),
+        (
+            NOW_CHANNEL,
+            &made.channels,
+            backups
+                .iter()
+                .flat_map(|meta| &meta.channels)
+                .collect::<Vec<_>>(),
+        ),
+    ] {
+        let mut needed = HashSet::new();
+        for id in named {
+            let mut id = *id;
+            while needed.insert(id)
+                && let Some(now) = made.get(&id)
+            {
+                id = *now;
+            }
+        }
+        for id in made.keys().filter(|id| !needed.contains(id)) {
+            store
+                .delete(&format!("{prefix}{id}"))
+                .await
+                .map_err(|e| stored(&e))?;
+        }
+    }
+    Ok(())
+}
+
+/// What restores have made: the new id of each role and channel, by the id it had.
 #[derive(Debug, Default)]
-struct Restored {
+struct Made {
+    roles: HashMap<u64, u64>,
+    channels: HashMap<u64, u64>,
+}
+
+impl Made {
+    async fn read(ctx: &EventContext) -> Result<Self, ModuleError> {
+        let store = ctx.store();
+        if let Some(progress) = store
+            .get::<Progress>(PROGRESS)
+            .await
+            .map_err(|e| stored(&e))?
+        {
+            for (prefix, made) in [(NOW_ROLE, progress.roles), (NOW_CHANNEL, progress.channels)] {
+                for (id, now) in made {
+                    store
+                        .set(&format!("{prefix}{id}"), &now)
+                        .await
+                        .map_err(|e| stored(&e))?;
+                }
+            }
+            store.delete(PROGRESS).await.map_err(|e| stored(&e))?;
+        }
+        let mut made = Self::default();
+        for (prefix, ids) in [
+            (NOW_ROLE, &mut made.roles),
+            (NOW_CHANNEL, &mut made.channels),
+        ] {
+            for (key, value) in all(ctx, prefix).await? {
+                if let Some(id) = key.strip_prefix(prefix).and_then(|id| id.parse().ok()) {
+                    ids.insert(id, read(value)?);
+                }
+            }
+        }
+        Ok(made)
+    }
+}
+
+/// The id everything of the backup has in the server now: its own when it is there, or that of
+/// what a restore made for it, which may have been made again since.
+fn found(have: &HashSet<u64>, made: &HashMap<u64, u64>) -> HashMap<u64, u64> {
+    let mut found: HashMap<u64, u64> = have.iter().map(|id| (*id, *id)).collect();
+    for id in made.keys() {
+        let (mut now, mut seen) = (*id, HashSet::new());
+        while !have.contains(&now) && seen.insert(now) {
+            let Some(next) = made.get(&now) else { break };
+            now = *next;
+        }
+        if have.contains(&now) {
+            found.insert(*id, now);
+        }
+    }
+    found
+}
+
+/// A restore under way: written down after everything it makes, so that a stop at any point leaves
+/// one that can be carried on.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Run {
+    /// The backup it brings back.
+    generation: u64,
+    reason: String,
+    roles: usize,
+    channels: usize,
+    /// What could not be made; it is left for the next restore.
+    failed_roles: BTreeSet<u64>,
+    failed_channels: BTreeSet<u64>,
+}
+
+/// How a restore ended.
+#[derive(Debug, Serialize, Deserialize)]
+struct Ended {
+    at: i64,
     roles: usize,
     channels: usize,
     failed: usize,
-    /// What was made, by the id the role or channel had in the backup.
-    made_roles: HashMap<u64, u64>,
-    made_channels: HashMap<u64, u64>,
 }
 
-/// Creates the roles of the backup the server lacks; the id each role of the backup has now.
-async fn restore_roles(
-    ctx: &EventContext,
-    meta: &Meta,
-    roles: &[Role],
-    reason: &str,
-    done: &mut Restored,
-) -> Result<HashMap<u64, u64>, ModuleError> {
-    let have_roles: HashSet<u64> = roles.iter().map(|role| role.id.get()).collect();
-    let store = ctx.store();
-    // The id each role of the backup has now: its own when it exists, else the new one.
-    let mut now_role: HashMap<u64, u64> = have_roles.iter().map(|id| (*id, *id)).collect();
-    for id in meta.roles.iter().filter(|id| !have_roles.contains(id)) {
-        // Made by a restore that stopped: it is there under its new id.
-        if let Some(now) = done.made_roles.get(id) {
-            now_role.insert(*id, *now);
-            continue;
-        }
-        let Some(saved) = store
-            .get::<SavedRole>(&role_key(meta.generation, *id))
-            .await
-            .map_err(|e| stored(&e))?
-        else {
-            // The backup names this role but its row is gone: counted, not skipped.
-            done.failed += 1;
-            continue;
-        };
-        let created = ctx
-            .api
-            .execute(Action::CreateRole {
-                guild_id: ctx.guild_id,
-                spec: NewRole {
-                    name: saved.name,
-                    color: saved.color,
-                    secondary_color: saved.secondary_color,
-                    tertiary_color: saved.tertiary_color,
-                    permissions: Permissions::from_bits_truncate(saved.permissions),
-                    hoist: saved.hoist,
-                    mentionable: saved.mentionable,
-                },
-                reason: Reason::truncated(reason),
-            })
-            .await;
-        match created {
-            Ok(Outcome::Role(role)) => {
-                now_role.insert(*id, role.id.get());
-                done.made_roles.insert(*id, role.id.get());
-                done.roles += 1;
-                remember(ctx, done).await?;
-            }
-            Ok(_) => done.failed += 1,
-            Err(error) => {
-                tracing::warn!(%error, "could not create a role again");
-                done.failed += 1;
-            }
-        }
-    }
-    Ok(now_role)
+/// One go at a restore: as much as can be made before the host would stop it.
+struct Step<'a> {
+    ctx: &'a EventContext,
+    run: &'a mut Run,
+    until: Instant,
+    /// Something was tried, so that every step gets the restore further.
+    tried: bool,
 }
 
-async fn restore_channels(
-    ctx: &EventContext,
-    meta: &Meta,
-    channels: &[Channel],
-    now_role: &HashMap<u64, u64>,
-    reason: &str,
-    done: &mut Restored,
-) -> Result<(), ModuleError> {
-    let have_channels: HashSet<u64> = channels.iter().map(|channel| channel.id.get()).collect();
-    let store = ctx.store();
-    let mut missing = Vec::new();
-    let mut now_channel: HashMap<u64, u64> = have_channels.iter().map(|id| (*id, *id)).collect();
-    for id in meta
-        .channels
-        .iter()
-        .filter(|id| !have_channels.contains(id))
-    {
-        if let Some(now) = done.made_channels.get(id) {
-            now_channel.insert(*id, *now);
-            continue;
-        }
-        let Some(saved) = store
-            .get::<SavedChannel>(&channel_key(meta.generation, *id))
-            .await
-            .map_err(|e| stored(&e))?
-        else {
-            done.failed += 1;
-            continue;
-        };
-        missing.push(saved);
+impl Step<'_> {
+    fn is_over(&self) -> bool {
+        self.tried && Instant::now() >= self.until
     }
-    // Categories first, so that what they hold can be put in them.
-    missing.sort_by_key(|channel| channel.kind != ChannelKind::Category);
-    for saved in missing {
-        // A channel whose category is in the backup but could not be made waits for the next
-        // restore, so that it is not made at the top and left there.
-        if saved.parent.is_some_and(|parent| {
-            meta.channels.contains(&parent) && !now_channel.contains_key(&parent)
-        }) {
-            done.failed += 1;
-            continue;
-        }
-        // Made without its overwrite, the channel would keep it missing, so it waits.
-        if saved.overwrites.iter().any(|overwrite| {
-            meta.roles.contains(&overwrite.role) && !now_role.contains_key(&overwrite.role)
-        }) {
-            done.failed += 1;
-            continue;
-        }
-        let overwrites = saved
-            .overwrites
-            .iter()
-            .filter_map(|overwrite| {
-                let role = if overwrite.role == ctx.guild_id.get() {
-                    overwrite.role
-                } else {
-                    *now_role.get(&overwrite.role)?
-                };
-                Some(OverwriteSpec {
-                    target: OverwriteTarget::Role(RoleId::new_checked(role)?),
-                    allow: Permissions::from_bits_truncate(overwrite.allow),
-                    deny: Permissions::from_bits_truncate(overwrite.deny),
-                })
-            })
-            .collect();
-        let parent_id = saved
-            .parent
-            .and_then(|parent| now_channel.get(&parent))
-            .and_then(|parent| ChannelId::new_checked(*parent));
-        let created = ctx
-            .api
-            .execute(Action::CreateChannel {
-                guild_id: ctx.guild_id,
-                spec: NewChannel {
-                    name: saved.name,
-                    kind: saved.kind,
-                    parent_id,
-                    topic: saved.topic,
-                    nsfw: saved.nsfw,
-                    slowmode_seconds: saved.slowmode,
-                    overwrites,
-                },
-                reason: Reason::truncated(reason),
-            })
-            .await;
-        match created {
-            Ok(Outcome::Channel(channel)) => {
-                now_channel.insert(saved.id, channel.id.get());
-                done.made_channels.insert(saved.id, channel.id.get());
-                done.channels += 1;
-                remember(ctx, done).await?;
-            }
-            Ok(_) => done.failed += 1,
-            Err(error) => {
-                tracing::warn!(%error, "could not create a channel again");
-                done.failed += 1;
-            }
-        }
-    }
-    Ok(())
-}
 
-/// Names what a restore made in the backup, so that a second restore finds it there. What could
-/// not be made keeps its record under its old id, to be made at the next restore. The new records
-/// are written first and the old ones go last, so that a stop at any point leaves a backup that
-/// is whole.
-async fn rebase(
-    ctx: &EventContext,
-    meta: &Meta,
-    revision: i64,
-    done: &Restored,
-) -> Result<(), ModuleError> {
-    let store = ctx.store();
-    let swap = |id: u64, made: &HashMap<u64, u64>| made.get(&id).copied().unwrap_or(id);
-    let mut stale = Vec::new();
-    for id in &meta.roles {
-        let Some(mut saved) = store
-            .get::<SavedRole>(&role_key(meta.generation, *id))
-            .await
-            .map_err(|e| stored(&e))?
-        else {
-            continue;
-        };
-        let now = swap(*id, &done.made_roles);
-        if now != *id {
-            saved.id = now;
+    /// Writes down what was tried, and keeps the lock while things are being made.
+    async fn note(&mut self, made: Option<(&str, u64, u64)>) -> Result<(), ModuleError> {
+        self.tried = true;
+        let store = self.ctx.store();
+        if let Some((prefix, id, now)) = made {
             store
-                .set(&role_key(meta.generation, now), &saved)
+                .set(&format!("{prefix}{id}"), &now)
                 .await
                 .map_err(|e| stored(&e))?;
-            stale.push(role_key(meta.generation, *id));
-        }
-    }
-    for id in &meta.channels {
-        let Some(mut saved) = store
-            .get::<SavedChannel>(&channel_key(meta.generation, *id))
-            .await
-            .map_err(|e| stored(&e))?
-        else {
-            continue;
-        };
-        let now = swap(*id, &done.made_channels);
-        saved.id = now;
-        saved.parent = saved.parent.map(|parent| swap(parent, &done.made_channels));
-        for overwrite in &mut saved.overwrites {
-            overwrite.role = swap(overwrite.role, &done.made_roles);
         }
         store
-            .set(&channel_key(meta.generation, now), &saved)
+            .set_for(RUN, &self.run, RUN_FOR)
             .await
             .map_err(|e| stored(&e))?;
-        if now != *id {
-            stale.push(channel_key(meta.generation, *id));
-        }
+        store
+            .set_for(LOCK, &self.ctx.now(), LOCK_FOR)
+            .await
+            .map_err(|e| stored(&e))
     }
-    let next = Meta {
-        at: meta.at,
-        generation: meta.generation,
-        roles: meta
-            .roles
-            .iter()
-            .map(|id| swap(*id, &done.made_roles))
-            .collect(),
-        channels: meta
-            .channels
-            .iter()
-            .map(|id| swap(*id, &done.made_channels))
-            .collect(),
+
+    /// Creates the roles of the backup the server lacks; false when there was no time for all.
+    async fn roles(
+        &mut self,
+        meta: &Meta,
+        now_role: &mut HashMap<u64, u64>,
+    ) -> Result<bool, ModuleError> {
+        let mut rows = HashMap::new();
+        for (_, value) in all(self.ctx, &role_prefix(meta.generation)).await? {
+            let saved: SavedRole = read(value)?;
+            rows.insert(saved.id, saved);
+        }
+        for id in &meta.roles {
+            if now_role.contains_key(id) || self.run.failed_roles.contains(id) {
+                continue;
+            }
+            let Some(saved) = rows.remove(id) else {
+                // The backup names this role but its row is gone: counted, not skipped.
+                self.run.failed_roles.insert(*id);
+                continue;
+            };
+            if self.is_over() {
+                return Ok(false);
+            }
+            let created = self
+                .ctx
+                .api
+                .execute(Action::CreateRole {
+                    guild_id: self.ctx.guild_id,
+                    spec: NewRole {
+                        name: saved.name,
+                        color: saved.color,
+                        secondary_color: saved.secondary_color,
+                        tertiary_color: saved.tertiary_color,
+                        permissions: Permissions::from_bits_truncate(saved.permissions),
+                        hoist: saved.hoist,
+                        mentionable: saved.mentionable,
+                    },
+                    reason: Reason::truncated(&self.run.reason),
+                })
+                .await;
+            if let Ok(Outcome::Role(role)) = created {
+                now_role.insert(*id, role.id.get());
+                self.run.roles += 1;
+                self.note(Some((NOW_ROLE, *id, role.id.get()))).await?;
+            } else {
+                tracing::warn!(outcome = ?created, "could not create a role again");
+                self.run.failed_roles.insert(*id);
+                self.note(None).await?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Creates the channels of the backup the server lacks; false when there was no time for all.
+    async fn channels(
+        &mut self,
+        meta: &Meta,
+        now_role: &HashMap<u64, u64>,
+        now_channel: &mut HashMap<u64, u64>,
+    ) -> Result<bool, ModuleError> {
+        let mut rows = HashMap::new();
+        for (_, value) in all(self.ctx, &channel_prefix(meta.generation)).await? {
+            let saved: SavedChannel = read(value)?;
+            rows.insert(saved.id, saved);
+        }
+        let mut missing = Vec::new();
+        for id in &meta.channels {
+            if now_channel.contains_key(id) || self.run.failed_channels.contains(id) {
+                continue;
+            }
+            match rows.remove(id) {
+                Some(saved) => missing.push(saved),
+                None => {
+                    self.run.failed_channels.insert(*id);
+                }
+            }
+        }
+        // Categories first, so that what they hold can be put in them.
+        missing.sort_by_key(|channel| channel.kind != ChannelKind::Category);
+        for saved in missing {
+            // A channel whose category is in the backup but could not be made waits for the next
+            // restore, so that it is not made at the top and left there. Made without its
+            // overwrite, the channel would keep it missing, so it waits for its roles too.
+            let waits = saved.parent.is_some_and(|parent| {
+                meta.channels.contains(&parent) && !now_channel.contains_key(&parent)
+            }) || saved.overwrites.iter().any(|overwrite| {
+                meta.roles.contains(&overwrite.role) && !now_role.contains_key(&overwrite.role)
+            });
+            if waits {
+                self.run.failed_channels.insert(saved.id);
+                continue;
+            }
+            if self.is_over() {
+                return Ok(false);
+            }
+            let id = saved.id;
+            let created = self
+                .ctx
+                .api
+                .execute(Action::CreateChannel {
+                    guild_id: self.ctx.guild_id,
+                    spec: new_channel(self.ctx, saved, now_role, now_channel),
+                    reason: Reason::truncated(&self.run.reason),
+                })
+                .await;
+            if let Ok(Outcome::Channel(channel)) = created {
+                now_channel.insert(id, channel.id.get());
+                self.run.channels += 1;
+                self.note(Some((NOW_CHANNEL, id, channel.id.get()))).await?;
+            } else {
+                tracing::warn!(outcome = ?created, "could not create a channel again");
+                self.run.failed_channels.insert(id);
+                self.note(None).await?;
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn new_channel(
+    ctx: &EventContext,
+    saved: SavedChannel,
+    now_role: &HashMap<u64, u64>,
+    now_channel: &HashMap<u64, u64>,
+) -> NewChannel {
+    let overwrites = saved
+        .overwrites
+        .iter()
+        .filter_map(|overwrite| {
+            let role = if overwrite.role == ctx.guild_id.get() {
+                overwrite.role
+            } else {
+                *now_role.get(&overwrite.role)?
+            };
+            Some(OverwriteSpec {
+                target: OverwriteTarget::Role(RoleId::new_checked(role)?),
+                allow: Permissions::from_bits_truncate(overwrite.allow),
+                deny: Permissions::from_bits_truncate(overwrite.deny),
+            })
+        })
+        .collect();
+    NewChannel {
+        name: saved.name,
+        kind: saved.kind,
+        parent_id: saved
+            .parent
+            .and_then(|parent| now_channel.get(&parent))
+            .and_then(|parent| ChannelId::new_checked(*parent)),
+        topic: saved.topic,
+        nsfw: saved.nsfw,
+        slowmode_seconds: saved.slowmode,
+        overwrites,
+    }
+}
+
+/// Makes what is missing, as far as one step gets; false when there is more to do.
+async fn step(ctx: &EventContext, run: &mut Run) -> Result<bool, ModuleError> {
+    #[cfg(test)]
+    let length = race::STEP.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let length = STEP;
+    let until = Instant::now() + length;
+    let Some(meta) = kept(ctx)
+        .await?
+        .into_iter()
+        .find(|meta| meta.generation == run.generation)
+    else {
+        return Ok(true);
     };
-    store
-        .replace(META, &next, Expect::Revision(revision), None)
+    #[cfg(test)]
+    race::pause().await;
+    let (roles, channels) = current(ctx).await?;
+    let made = Made::read(ctx).await?;
+    let mut now_role = found(
+        &roles.iter().map(|role| role.id.get()).collect(),
+        &made.roles,
+    );
+    let mut now_channel = found(
+        &channels.iter().map(|channel| channel.id.get()).collect(),
+        &made.channels,
+    );
+    let mut step = Step {
+        ctx,
+        run,
+        until,
+        tried: false,
+    };
+    Ok(step.roles(&meta, &mut now_role).await?
+        && step.channels(&meta, &now_role, &mut now_channel).await?)
+}
+
+async fn carry_on_in(ctx: &EventContext, delay: Duration) -> Result<(), ModuleError> {
+    ctx.scheduler()
+        .job(RESTORE, &json!({}))
+        .map_err(|error| ModuleError::other(error.to_string()))?
+        .key(RESTORE)
+        .after(delay)
+        .await
+        .map_err(|error| ModuleError::other(error.to_string()))
+}
+
+/// Takes the restore a step further; how it ended, or `None` when a job carries it on.
+/// The lock is held, so no save replaces the backup and no other restore makes the same things.
+async fn work(ctx: &EventContext, mut run: Run) -> Result<Option<Ended>, ModuleError> {
+    // Booked before anything is made: the host may stop this at any point.
+    carry_on_in(ctx, LOCK_FOR + Duration::from_secs(5)).await?;
+    if !step(ctx, &mut run).await? {
+        carry_on_in(ctx, Duration::from_secs(1)).await?;
+        return Ok(None);
+    }
+    let ended = Ended {
+        at: ctx.now(),
+        roles: run.roles,
+        channels: run.channels,
+        failed: run.failed_roles.len() + run.failed_channels.len(),
+    };
+    ctx.store()
+        .set(RESTORED, &ended)
         .await
         .map_err(|e| stored(&e))?;
-    for key in stale {
-        store.delete(&key).await.map_err(|e| stored(&e))?;
-    }
-    store.delete(PROGRESS).await.map_err(|e| stored(&e))?;
+    stop(ctx).await?;
+    Ok(Some(ended))
+}
+
+/// Forgets the restore under way; what it made stays known.
+async fn stop(ctx: &EventContext) -> Result<(), ModuleError> {
+    ctx.store().delete(RUN).await.map_err(|e| stored(&e))?;
+    ctx.scheduler()
+        .cancel(RESTORE)
+        .await
+        .map_err(|error| ModuleError::other(error.to_string()))?;
     Ok(())
 }
 
-/// Writes down what the restore has made, so that a stop in the middle does not make it twice.
-///
-/// It also keeps the lock: a restore of a large server, slowed by Discord's limits on creating
-/// roles and channels, can outlast [`LOCK_FOR`], and a second restore let in then would make the
-/// same roles and channels again.
-async fn remember(ctx: &EventContext, done: &Restored) -> Result<(), ModuleError> {
-    let progress = Progress {
-        roles: done.made_roles.clone(),
-        channels: done.made_channels.clone(),
-    };
-    let store = ctx.store();
-    store
-        .set(PROGRESS, &progress)
-        .await
-        .map_err(|e| stored(&e))?;
-    store
-        .set_for(LOCK, &ctx.now(), LOCK_FOR)
-        .await
-        .map_err(|e| stored(&e))
-}
-
-async fn restore(ctx: &EventContext, meta: &Meta, reason: &str) -> Result<Restored, ModuleError> {
-    let (roles, channels) = current(ctx).await?;
-    let mut done = Restored::default();
-    // What an earlier restore made counts when it is still there.
-    if let Some(progress) = ctx
-        .store()
-        .get::<Progress>(PROGRESS)
-        .await
-        .map_err(|e| stored(&e))?
-    {
-        let (have_roles, have_channels): (HashSet<u64>, HashSet<u64>) = (
-            roles.iter().map(|role| role.id.get()).collect(),
-            channels.iter().map(|channel| channel.id.get()).collect(),
-        );
-        done.made_roles = progress
-            .roles
-            .into_iter()
-            .filter(|(_, now)| have_roles.contains(now))
-            .collect();
-        done.made_channels = progress
-            .channels
-            .into_iter()
-            .filter(|(_, now)| have_channels.contains(now))
-            .collect();
+/// The job that carries a restore on.
+async fn resume(cx: JobCx) -> Result<(), ModuleError> {
+    let ctx = cx.ctx();
+    if pending(ctx).await?.is_none() {
+        return Ok(());
     }
-    let now_role = restore_roles(ctx, meta, &roles, reason, &mut done).await?;
-    restore_channels(ctx, meta, &channels, &now_role, reason, &mut done).await?;
-    Ok(done)
+    if !lock(ctx).await? {
+        return carry_on_in(ctx, Duration::from_secs(30)).await;
+    }
+    // Read under the lock: it may have come further, or to its end, meanwhile.
+    let worked = match pending(ctx).await {
+        Ok(Some(run)) => work(ctx, run).await.map(drop),
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    };
+    unlock(ctx).await;
+    worked
 }
 
 fn failure(error: &ModuleError) -> UserError {
@@ -630,55 +821,112 @@ async fn create(cx: CommandCx, (): ()) -> Result<(), UserError> {
 }
 
 async fn info(cx: CommandCx, (): ()) -> Result<(), UserError> {
-    let Some(meta) = last(cx.ctx()).await.map_err(|error| failure(&error))? else {
-        return cx.reply_private_t("backup-none", &Args::new()).await;
-    };
-    cx.reply_private_t(
-        "backup-info",
-        &Args::new()
+    let ctx = cx.ctx();
+    let backups = kept(ctx).await.map_err(|error| failure(&error))?;
+    let holds = |meta: &Meta| {
+        Args::new()
             .with("when", format!("<t:{}:f>", meta.at))
             .with("roles", number(meta.roles.len()))
-            .with("channels", number(meta.channels.len())),
-    )
-    .await
-}
-
-async fn restore_command(cx: CommandCx, (): ()) -> Result<(), UserError> {
-    cx.defer(true).await?;
-    if !lock(cx.ctx()).await.map_err(|error| failure(&error))? {
-        return cx.reply_private_t("backup-busy", &Args::new()).await;
-    }
-    let reason = cx.t("backup-reason", &Args::new());
-    let outcome = restore_under_lock(cx.ctx(), &reason).await;
-    unlock(cx.ctx()).await;
-    let Some(done) = outcome.map_err(|error| failure(&error))? else {
+            .with("channels", number(meta.channels.len()))
+    };
+    let Some((newest, old)) = backups.split_first() else {
         return cx.reply_private_t("backup-none", &Args::new()).await;
     };
-    cx.reply_private_t(
-        "backup-restored",
-        &Args::new()
-            .with("roles", number(done.roles))
-            .with("channels", number(done.channels))
-            .with("failed", number(done.failed)),
-    )
-    .await
+    let mut lines = vec![cx.t("backup-info", &holds(newest))];
+    if !old.is_empty() {
+        lines.push(cx.t("backup-older", &Args::new()));
+        for (index, meta) in old.iter().enumerate() {
+            lines.push(cx.t(
+                "backup-older-line",
+                &holds(meta).with("number", number(index + 2)),
+            ));
+        }
+    }
+    if pending(ctx)
+        .await
+        .map_err(|error| failure(&error))?
+        .is_some()
+    {
+        lines.push(cx.t("backup-restoring", &Args::new()));
+    } else if let Some(ended) = ctx
+        .store()
+        .get::<Ended>(RESTORED)
+        .await
+        .map_err(|error| failure(&stored(&error)))?
+    {
+        lines.push(cx.t(
+            "backup-last-restore",
+            &ended.args().with("when", format!("<t:{}:f>", ended.at)),
+        ));
+    }
+    cx.reply_private(lines.join("\n")).await
 }
 
-/// The lock is held, so no save can replace the backup between the read and the rebase.
+impl Ended {
+    fn args(&self) -> Args {
+        Args::new()
+            .with("roles", number(self.roles))
+            .with("channels", number(self.channels))
+            .with("failed", number(self.failed))
+    }
+}
+
+#[derive(CommandArgs)]
+struct RestoreArgs {
+    /// Which backup, by its number in /backup info; the newest when left out
+    #[arg(min = 1, max = 8)]
+    backup: Option<i64>,
+}
+
+async fn restore_command(cx: CommandCx, args: RestoreArgs) -> Result<(), UserError> {
+    cx.defer(true).await?;
+    let ctx = cx.ctx();
+    if !lock(ctx).await.map_err(|error| failure(&error))? {
+        return cx.reply_private_t("backup-busy", &Args::new()).await;
+    }
+    let outcome = restore_under_lock(&cx, args.backup).await;
+    if outcome.is_err()
+        && let Err(error) = stop(ctx).await
+    {
+        tracing::warn!(%error, "could not forget the restore that failed");
+    }
+    unlock(ctx).await;
+    let (key, args) = outcome.map_err(|error| failure(&error))?;
+    cx.reply_private_t(key, &args).await
+}
+
 async fn restore_under_lock(
-    ctx: &EventContext,
-    reason: &str,
-) -> Result<Option<Restored>, ModuleError> {
-    let Some(entry) = ctx.store().entry(META).await.map_err(|e| stored(&e))? else {
-        return Ok(None);
+    cx: &CommandCx,
+    number: Option<i64>,
+) -> Result<(&'static str, Args), ModuleError> {
+    let ctx = cx.ctx();
+    let backups = kept(ctx).await?;
+    if backups.is_empty() {
+        return Ok(("backup-none", Args::new()));
+    }
+    let index = usize::try_from(number.unwrap_or(1).max(1) - 1).unwrap_or(usize::MAX);
+    let Some(meta) = backups.get(index) else {
+        return Ok(("backup-unknown", Args::new()));
     };
-    let meta: Meta = serde_json::from_value(entry.value)
-        .map_err(|error| ModuleError::other(error.to_string()))?;
-    #[cfg(test)]
-    race::pause().await;
-    let done = restore(ctx, &meta, reason).await?;
-    rebase(ctx, &meta, entry.revision, &done).await?;
-    Ok(Some(done))
+    // One that was cut off is carried on, and tries again what it could not make.
+    let mut run = match pending(ctx).await? {
+        Some(run) if number.is_none() || run.generation == meta.generation => run,
+        _ => Run {
+            generation: meta.generation,
+            ..Run::default()
+        },
+    };
+    run.reason = cx.t("backup-reason", &Args::new());
+    run.failed_roles.clear();
+    run.failed_channels.clear();
+    ctx.store()
+        .set_for(RUN, &run, RUN_FOR)
+        .await
+        .map_err(|e| stored(&e))?;
+    Ok(match work(ctx, run).await? {
+        Some(ended) => ("backup-restored", ended.args()),
+        None => ("backup-restoring", Args::new()),
+    })
 }
 
 /// The server came up, or its settings changed: the daily backup is set going, if it is not already.
@@ -741,6 +989,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
             .on(Subscription::new(EventKind::GuildAvailable), available)
             .on(Subscription::new(EventKind::ConfigChanged), available)
             .job(DAILY, daily)
+            .job(RESTORE, resume)
             .group(
                 "backup",
                 [
@@ -750,7 +999,7 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
                     Command::<()>::new("info")
                         .requires("backup.manage")
                         .handler(info),
-                    Command::<()>::new("restore")
+                    Command::<RestoreArgs>::new("restore")
                         .requires("backup.manage")
                         .handler(restore_command),
                 ],
@@ -775,6 +1024,7 @@ mod race {
     use tokio::sync::Notify;
 
     thread_local! {
+        pub(crate) static STEP: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(super::STEP) };
         pub(crate) static PAUSE: RefCell<Option<(Arc<Notify>, Arc<Notify>)>> = const { RefCell::new(None) };
     }
 

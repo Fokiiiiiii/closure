@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -133,6 +134,7 @@ struct Host {
     breaker: Arc<Breaker>,
     pool_breaker: Arc<Breaker>,
     cancelled: tokio::sync::watch::Receiver<()>,
+    waiting: AtomicBool,
 }
 
 #[derive(Default)]
@@ -232,12 +234,15 @@ impl Host {
     fn run<T>(&self, future: impl Future<Output = Result<T, String>>) -> Result<T, String> {
         self.check()?;
         let mut cancelled = self.cancelled.clone();
-        self.handle.block_on(async {
+        self.waiting.store(true, Ordering::Release);
+        let result = self.handle.block_on(async {
             tokio::select! {
                 result = tokio::time::timeout_at(tokio::time::Instant::from_std(self.deadline), future) => result.map_err(|_| self.failure("script deadline exceeded"))?,
                 _ = cancelled.changed() => Err("script invocation is no longer active".into()),
             }
-        })
+        });
+        self.waiting.store(false, Ordering::Release);
+        result
     }
 }
 
@@ -351,6 +356,9 @@ impl HostApi for Host {
         self.output(Value::Bool(cancelled))?;
         Ok(cancelled)
     }
+    fn waiting(&self) -> bool {
+        self.waiting.load(Ordering::Acquire)
+    }
     fn limit_failure(&self) -> Option<String> {
         self.state
             .lock()
@@ -396,6 +404,7 @@ impl Module for ScriptModule {
             breaker: Arc::clone(&guild_breaker),
             pool_breaker: self.pool.breaker(),
             cancelled,
+            waiting: AtomicBool::new(false),
         });
         let result = self
             .pool

@@ -543,6 +543,9 @@ pub enum Event {
         guild_id: GuildId,
         user: UserInfo,
     },
+    /// The member who just left, as the bot last knew them: with their roles and nickname, which
+    /// Discord no longer tells. Follows [`Event::MemberLeft`], and only when the bot knew them.
+    MemberDeparted(MemberInfo),
     MessageCreated(MessageInfo),
     MessageUpdated(MessageInfo),
     MessageDeleted {
@@ -673,6 +676,7 @@ pub enum EventKind {
     MemberJoined,
     MemberUpdated,
     MemberLeft,
+    MemberDeparted,
     MessageCreated,
     MessageUpdated,
     MessageDeleted,
@@ -725,6 +729,7 @@ impl EventKind {
             Self::MemberJoined
             | Self::MemberUpdated
             | Self::MemberLeft
+            | Self::MemberDeparted
             | Self::RolesChanged
             | Self::NicknameChanged
             | Self::TimeoutChanged => {
@@ -780,6 +785,7 @@ impl EventKind {
             Self::MemberJoined => "member_joined",
             Self::MemberUpdated => "member_updated",
             Self::MemberLeft => "member_left",
+            Self::MemberDeparted => "member_departed",
             Self::MessageCreated => "message_created",
             Self::MessageUpdated => "message_updated",
             Self::MessageDeleted => "message_deleted",
@@ -834,6 +840,7 @@ impl Event {
             Self::MemberJoined(_) => EventKind::MemberJoined,
             Self::MemberUpdated(_) => EventKind::MemberUpdated,
             Self::MemberLeft { .. } => EventKind::MemberLeft,
+            Self::MemberDeparted(_) => EventKind::MemberDeparted,
             Self::MessageCreated(_) => EventKind::MessageCreated,
             Self::MessageUpdated(_) => EventKind::MessageUpdated,
             Self::MessageDeleted { .. } => EventKind::MessageDeleted,
@@ -915,7 +922,9 @@ impl Event {
     pub fn caused_by_bot(&self) -> bool {
         match self {
             Self::MessageCreated(message) | Self::MessageUpdated(message) => message.author.bot,
-            Self::MemberJoined(member) | Self::MemberUpdated(member) => member.user.bot,
+            Self::MemberJoined(member)
+            | Self::MemberUpdated(member)
+            | Self::MemberDeparted(member) => member.user.bot,
             Self::MemberLeft { user, .. }
             | Self::BanAdded { user, .. }
             | Self::BanRemoved { user, .. } => user.bot,
@@ -970,7 +979,9 @@ impl Event {
             | Self::ThreadArchived(thread)
             | Self::ThreadUnarchived(thread) => thread.guild_id,
             Self::CaseCreated(case) => case.guild_id,
-            Self::MemberJoined(info) | Self::MemberUpdated(info) => info.guild_id,
+            Self::MemberJoined(info) | Self::MemberUpdated(info) | Self::MemberDeparted(info) => {
+                info.guild_id
+            }
             Self::MessageCreated(info) | Self::MessageUpdated(info) => info.guild_id,
             Self::ReactionAdded(info) | Self::ReactionRemoved(info) => info.guild_id,
             Self::ChannelCreated(info)

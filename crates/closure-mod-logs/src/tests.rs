@@ -1642,64 +1642,45 @@ async fn a_departure_is_still_logged_when_the_audit_log_cannot_be_read() {
     assert!(!posted[0].embeds.contains("<@9>"), "{}", posted[0].embeds);
 }
 
+/// Discord's entry of a disconnect or a move says how many members, not whom.
 #[tokio::test]
-async fn a_voice_disconnect_names_the_moderator_who_made_it() {
-    let harness = harness();
-    let mut value = config(None, true);
-    value["voice"] = json!(true);
-    harness.set_config(value);
-    harness
-        .api()
-        .add_audit_entry(audit(AuditLogEventType::MemberDisconnect, 40, 9, None, 5));
+async fn a_voice_disconnect_or_move_names_no_one_on_a_guess() {
+    for (kind, after) in [
+        (AuditLogEventType::MemberDisconnect, None),
+        (AuditLogEventType::MemberMove, Some(Id::new(OTHER_LOG))),
+    ] {
+        let harness = harness();
+        let mut value = config(None, true);
+        value["voice"] = json!(true);
+        harness.set_config(value);
+        let mut entry = audit(kind, 40, 9, None, 5);
+        entry.target_id = None;
+        entry.options = Some(
+            serde_json::from_value(json!({ "count": "1", "channel_id": OTHER_LOG.to_string() }))
+                .unwrap(),
+        );
+        harness.api().add_audit_entry(entry);
 
-    harness
-        .emit(Event::VoiceStateChanged {
-            guild_id: Id::new(GUILD),
-            user: member(40),
-            before: Some(Id::new(CHANNEL)),
-            after: None,
-        })
-        .await
-        .unwrap();
+        harness
+            .emit(Event::VoiceStateChanged {
+                guild_id: Id::new(GUILD),
+                user: member(40),
+                before: Some(Id::new(CHANNEL)),
+                after,
+            })
+            .await
+            .unwrap();
 
-    let posted = sent(&harness);
-    assert_eq!(posted.len(), 1, "{}", posted.len());
-    assert!(posted[0].embeds.contains("<@9>"), "{}", posted[0].embeds);
-}
-
-#[tokio::test]
-async fn a_voice_move_names_the_moderator_who_made_it() {
-    let harness = harness();
-    let mut value = config(None, true);
-    value["voice"] = json!(true);
-    harness.set_config(value);
-    harness
-        .api()
-        .add_audit_entry(audit(AuditLogEventType::MemberMove, 40, 9, None, 5));
-
-    harness
-        .emit(Event::VoiceStateChanged {
-            guild_id: Id::new(GUILD),
-            user: member(40),
-            before: Some(Id::new(CHANNEL)),
-            after: Some(Id::new(OTHER_LOG)),
-        })
-        .await
-        .unwrap();
-
-    let posted = sent(&harness);
-    assert_eq!(posted.len(), 1, "{}", posted.len());
-    assert!(posted[0].embeds.contains("<@9>"), "{}", posted[0].embeds);
+        let posted = sent(&harness);
+        assert_eq!(posted.len(), 1, "{}", posted.len());
+        assert!(!posted[0].embeds.contains("<@9>"), "{}", posted[0].embeds);
+    }
 }
 
 fn bulk_audit(channel: u64, count: usize, by: u64) -> AuditLogEntry {
     let mut entry = audit(AuditLogEventType::MessageBulkDelete, channel, by, None, 5);
-    entry.options = Some(
-        serde_json::from_value(
-            json!({ "channel_id": channel.to_string(), "count": count.to_string() }),
-        )
-        .unwrap(),
-    );
+    // As Discord documents it: the channel is the target, and the options hold the count alone.
+    entry.options = Some(serde_json::from_value(json!({ "count": count.to_string() })).unwrap());
     entry
 }
 

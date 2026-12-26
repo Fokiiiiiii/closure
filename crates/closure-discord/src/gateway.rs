@@ -958,21 +958,28 @@ async fn run_shard(mut shard: Shard, context: Arc<ShardContext>) {
     }
 }
 
+fn member_before(
+    cache: &InMemoryCache,
+    guild: GuildId,
+    user: closure_core::event::UserId,
+) -> convert::Before {
+    let member = cache.member(guild, user);
+    convert::Before {
+        roles: member.as_ref().map(|member| member.roles().to_vec()),
+        member: member.map(|member| {
+            (
+                member.nick().map(str::to_owned),
+                member.communication_disabled_until().map(convert::seconds),
+            )
+        }),
+        ..convert::Before::default()
+    }
+}
+
 fn before(cache: &InMemoryCache, event: &Event) -> convert::Before {
     match event {
-        Event::MemberUpdate(updated) => {
-            let member = cache.member(updated.guild_id, updated.user.id);
-            convert::Before {
-                roles: member.as_ref().map(|member| member.roles().to_vec()),
-                member: member.map(|member| {
-                    (
-                        member.nick().map(str::to_owned),
-                        member.communication_disabled_until().map(convert::seconds),
-                    )
-                }),
-                ..convert::Before::default()
-            }
-        }
+        Event::MemberUpdate(updated) => member_before(cache, updated.guild_id, updated.user.id),
+        Event::MemberRemove(removed) => member_before(cache, removed.guild_id, removed.user.id),
         Event::ThreadUpdate(updated) => convert::Before {
             archived: cache.channel(updated.0.id).and_then(|channel| {
                 channel

@@ -341,6 +341,7 @@ async fn schedule(
         every: None,
         key: Some(key.clone()),
         rerun_running: false,
+        until_done: false,
     };
     state
         .inner

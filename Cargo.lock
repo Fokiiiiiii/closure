@@ -940,7 +940,7 @@ dependencies = [
 [[package]]
 name = "closure-plugins"
 version = "0.1.0"
-source = "git+https://github.com/Fokiiiiiii/closure-plugins#05dccabce0a4217acbebf477def325cac8b5b0d5"
+source = "git+https://github.com/Fokiiiiiii/closure-plugins#ffa8afa665dc9308b8c94069a03e392640a2ed13"
 dependencies = [
  "anyhow",
  "closure-core",
@@ -987,6 +987,7 @@ dependencies = [
  "tokio",
  "tracing",
  "twilight-model",
+ "unicode-normalization",
  "url",
 ]
 
@@ -2860,12 +2861,13 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "plugin-feeds"
 version = "0.1.0"
-source = "git+https://github.com/Fokiiiiiii/closure-plugins#05dccabce0a4217acbebf477def325cac8b5b0d5"
+source = "git+https://github.com/Fokiiiiiii/closure-plugins#ffa8afa665dc9308b8c94069a03e392640a2ed13"
 dependencies = [
  "anyhow",
  "closure-core",
  "closure-sdk",
  "fastrand",
+ "jiff",
  "plugin-kit",
  "roxmltree",
  "serde",
@@ -2878,7 +2880,7 @@ dependencies = [
 [[package]]
 name = "plugin-giveaway"
 version = "0.1.0"
-source = "git+https://github.com/Fokiiiiiii/closure-plugins#05dccabce0a4217acbebf477def325cac8b5b0d5"
+source = "git+https://github.com/Fokiiiiiii/closure-plugins#ffa8afa665dc9308b8c94069a03e392640a2ed13"
 dependencies = [
  "closure-core",
  "closure-sdk",
@@ -2891,7 +2893,7 @@ dependencies = [
 [[package]]
 name = "plugin-kit"
 version = "0.1.0"
-source = "git+https://github.com/Fokiiiiiii/closure-plugins#05dccabce0a4217acbebf477def325cac8b5b0d5"
+source = "git+https://github.com/Fokiiiiiii/closure-plugins#ffa8afa665dc9308b8c94069a03e392640a2ed13"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2914,7 +2916,7 @@ dependencies = [
 [[package]]
 name = "plugin-leveling"
 version = "0.1.0"
-source = "git+https://github.com/Fokiiiiiii/closure-plugins#05dccabce0a4217acbebf477def325cac8b5b0d5"
+source = "git+https://github.com/Fokiiiiiii/closure-plugins#ffa8afa665dc9308b8c94069a03e392640a2ed13"
 dependencies = [
  "closure-core",
  "closure-sdk",
@@ -2927,7 +2929,7 @@ dependencies = [
 [[package]]
 name = "plugin-linkexpand"
 version = "0.1.0"
-source = "git+https://github.com/Fokiiiiiii/closure-plugins#05dccabce0a4217acbebf477def325cac8b5b0d5"
+source = "git+https://github.com/Fokiiiiiii/closure-plugins#ffa8afa665dc9308b8c94069a03e392640a2ed13"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2947,7 +2949,7 @@ dependencies = [
 [[package]]
 name = "plugin-starboard"
 version = "0.1.0"
-source = "git+https://github.com/Fokiiiiiii/closure-plugins#05dccabce0a4217acbebf477def325cac8b5b0d5"
+source = "git+https://github.com/Fokiiiiiii/closure-plugins#ffa8afa665dc9308b8c94069a03e392640a2ed13"
 dependencies = [
  "closure-core",
  "closure-sdk",
@@ -2963,7 +2965,7 @@ dependencies = [
 [[package]]
 name = "plugin-tickets"
 version = "0.1.0"
-source = "git+https://github.com/Fokiiiiiii/closure-plugins#05dccabce0a4217acbebf477def325cac8b5b0d5"
+source = "git+https://github.com/Fokiiiiiii/closure-plugins#ffa8afa665dc9308b8c94069a03e392640a2ed13"
 dependencies = [
  "closure-core",
  "closure-sdk",
@@ -2981,7 +2983,7 @@ dependencies = [
 [[package]]
 name = "plugin-translate"
 version = "0.1.0"
-source = "git+https://github.com/Fokiiiiiii/closure-plugins#05dccabce0a4217acbebf477def325cac8b5b0d5"
+source = "git+https://github.com/Fokiiiiiii/closure-plugins#ffa8afa665dc9308b8c94069a03e392640a2ed13"
 dependencies = [
  "anyhow",
  "closure-core",

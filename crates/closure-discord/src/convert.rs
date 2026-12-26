@@ -882,6 +882,22 @@ pub(crate) fn events_with_modal_components(
 fn state_change(gateway: &Gateway, before: &Before) -> Vec<Event> {
     match gateway {
         Gateway::MemberUpdate(updated) => member_changes(updated, before),
+        Gateway::MemberRemove(removed) => before
+            .roles
+            .clone()
+            .map(|roles| {
+                let (nick, timed_out_until) = before.member.clone().unwrap_or_default();
+                Event::MemberDeparted(MemberInfo {
+                    guild_id: removed.guild_id,
+                    user: user(&removed.user),
+                    roles,
+                    nick,
+                    joined_at: None,
+                    timed_out_until,
+                })
+            })
+            .into_iter()
+            .collect(),
         Gateway::ChannelUpdate(updated) => before
             .channel
             .clone()
@@ -1459,6 +1475,25 @@ mod tests {
         };
         assert_eq!(change.guild_id, Id::new(1));
         assert_eq!(change.user.id, Id::new(7));
+    }
+
+    #[test]
+    fn a_member_who_leaves_is_told_with_what_the_bot_knew_of_them() {
+        let removed =
+            Gateway::MemberRemove(twilight_model::gateway::payload::incoming::MemberRemove {
+                guild_id: Id::new(1),
+                user: serde_json::from_value(serde_json::json!({
+                    "id": "7", "username": "member", "discriminator": "0", "avatar": null
+                }))
+                .unwrap(),
+            });
+        let known = events_with_modal_components(&removed, &before_roles(&[10]), None);
+        assert!(matches!(&known[0], Event::MemberLeft { user, .. } if user.id.get() == 7));
+        assert!(
+            matches!(&known[1], Event::MemberDeparted(member) if member.roles == [Id::new(10)])
+        );
+        let unknown = events_with_modal_components(&removed, &Before::default(), None);
+        assert_eq!(unknown.len(), 1);
     }
 
     #[test]

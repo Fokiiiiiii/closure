@@ -290,7 +290,7 @@ async fn channel_commands_succeed_without_log_or_when_post_fails() {
                 }
             };
             if fail {
-                let nth = if name == "unlock" { 4 } else { 5 };
+                let nth = 5;
                 h.api()
                     .fail_nth(nth, closure_sdk::DiscordError::Fatal("offline".into()));
             }
@@ -328,4 +328,93 @@ async fn audit_reason_preserves_actor_with_long_reason() {
     assert!(reason.contains("100") && reason.contains("Mod @everyone"));
     assert_eq!(reason.chars().count(), 512);
     assert!(reason.ends_with('…'));
+}
+
+/// The overwrite of everyone the last action set, or `None` when it was deleted.
+fn last_overwrite(h: &Harness) -> Option<(u64, u64)> {
+    h.api()
+        .actions()
+        .iter()
+        .rev()
+        .find_map(|action| match action {
+            Action::SetPermissionOverwrite { overwrite, .. } => {
+                Some(Some((overwrite.allow.bits(), overwrite.deny.bits())))
+            }
+            Action::DeletePermissionOverwrite { .. } => Some(None),
+            _ => None,
+        })?
+}
+
+fn channel_with(allow: u64, deny: u64) -> twilight_model::channel::Channel {
+    serde_json::from_value(json!({
+        "id":"5", "guild_id":"1", "type":0, "name":"general", "rate_limit_per_user": 42,
+        "permission_overwrites": [
+            {"id":"1","type":0,"allow":allow.to_string(),"deny":deny.to_string()}
+        ]
+    }))
+    .unwrap()
+}
+
+const VIEW: u64 = 1024;
+const LOCKED: u64 = 2048 | 64 | (1 << 38);
+
+#[tokio::test]
+async fn a_channel_hidden_during_a_lock_stays_hidden_when_the_lock_ends() {
+    for timed in [false, true] {
+        let h = harness(false);
+        let mut lock = invocation("lock");
+        if timed {
+            lock = lock.option("duration", CommandOptionValue::String("10s".into()));
+        }
+        h.invoke(lock).await.unwrap();
+        h.api()
+            .set_channels(Id::new(1), vec![channel_with(0, VIEW | LOCKED)]);
+        h.advance(Duration::from_secs(10));
+        if timed {
+            assert!(h.run_due_jobs().await.into_iter().all(|ran| ran.is_ok()));
+        } else {
+            h.invoke(invocation("unlock")).await.unwrap();
+        }
+        assert_eq!(last_overwrite(&h), Some((0, VIEW)), "timed: {timed}");
+    }
+}
+
+#[tokio::test]
+async fn a_lock_that_discord_refused_leaves_no_record_to_unlock_with() {
+    let h = harness(true);
+    // The member's name, the channel, then the overwrite.
+    h.api().fail_nth(
+        3,
+        closure_core::error::DiscordError::Forbidden("Missing Permissions".into()),
+    );
+    let _ = h.invoke(invocation("lock")).await;
+    assert!(last_overwrite(&h).is_none());
+    let replies = h.invoke(invocation("unlock")).await.unwrap();
+    assert!(
+        replies.last().unwrap().content.contains("no saved lock"),
+        "{replies:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_timed_lock_is_undone_even_after_a_long_refusal_and_dropped_with_its_channel() {
+    let h = harness(true);
+    h.invoke(invocation("lock").option("duration", CommandOptionValue::String("10s".into())))
+        .await
+        .unwrap();
+    h.advance(Duration::from_secs(10));
+    for _ in 0..12 {
+        h.api().fail_nth(
+            1,
+            closure_core::error::DiscordError::Forbidden("Missing Permissions".into()),
+        );
+        let ran = h.run_due_jobs().await;
+        assert!(ran.len() == 1 && ran[0].is_err());
+        h.advance(Duration::from_secs(3600));
+    }
+    h.api()
+        .fail_nth(1, closure_core::error::DiscordError::NotFound);
+    assert!(h.run_due_jobs().await[0].is_ok());
+    h.advance(Duration::from_secs(3600));
+    assert!(h.run_due_jobs().await.is_empty());
 }

@@ -3,18 +3,25 @@
 //! The host gives the module the service ([`LinkChecker`]); the module only asks it about the
 //! links of a message, remembers the answer for a few minutes, and acts on a flagged message. When
 //! the service cannot be reached the message is left alone.
+//!
+//! What leaves the bot is the address of each link without its query and its fragment, which can
+//! carry invitations and tokens; see `docs/phishing.md`. The staff and the members the server listed
+//! are never punished, only their message goes: a warning that quotes a bad link must not cost the
+//! server its staff, and a stolen account of theirs must not keep the link up.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use closure_core::action::Reason;
-use closure_core::event::{Event, EventKind};
+use closure_core::event::{Event, EventKind, MessageInfo};
 use closure_core::links::{LinkChecker, LinkVerdict};
 use closure_core::module::EventContext;
 use closure_core::subscription::Flow;
+use closure_sdk::punish::{self, Moderator, Punisher, Settings};
 use closure_sdk::{
-    Args, CoreError, Intents, ModuleBuilder, ModuleError, SdkModule, Subscription, text,
+    Args, CaseSource, CoreError, Intents, ModuleBuilder, ModuleError, SdkModule, Subscription,
+    staff, text,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -46,6 +53,22 @@ enum Punishment {
 #[serde(deny_unknown_fields, default)]
 struct Config {
     action: Punishment,
+    exempt_users: Vec<String>,
+    exempt_roles: Vec<String>,
+}
+
+fn listed(list: &[String], id: u64) -> bool {
+    list.iter().any(|text| text.parse() == Ok(id))
+}
+
+/// Whether the author is not to be punished: the staff, and whoever the server listed.
+async fn exempt(ctx: &EventContext, config: &Config, message: &MessageInfo) -> bool {
+    listed(&config.exempt_users, message.author.id.get())
+        || message
+            .author_roles
+            .iter()
+            .any(|role| listed(&config.exempt_roles, role.get()))
+        || staff::is_staff(ctx, message.author.id, &message.author_roles).await
 }
 
 /// A banned member's messages of this long ago are removed too: a phishing account tends to post
@@ -136,20 +159,22 @@ impl State {
     }
 }
 
-/// The link as it is asked about: without a user name and a password in front of the host, and, if
-/// it is still too long, with its path cut and never its host (a cut in front of the host asks
-/// about another address). A link whose host alone is too long is not asked about.
+/// The link as it is asked about: its scheme, host and path. A user name and a password in front of
+/// the host, a query and a fragment stay here: they are not what the service judges by, and can hold
+/// secrets of the server. If it is still too long, its path is cut and never its host (a cut in
+/// front of the host asks about another address). A link whose host alone is too long is not asked
+/// about.
 fn shortened(link: &str) -> Option<String> {
-    let mut parsed = url::Url::parse(link).ok()?;
-    if parsed.username().is_empty()
-        && parsed.password().is_none()
-        && link.chars().count() <= MAX_QUESTION
-    {
-        // As it was written: nothing to take off, nothing to cut.
-        return Some(link.to_owned());
-    }
+    let link = if link.to_ascii_lowercase().starts_with("www.") {
+        format!("http://{link}")
+    } else {
+        link.to_owned()
+    };
+    let mut parsed = url::Url::parse(&link).ok()?;
     let _ = parsed.set_username("");
     let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
     let whole = parsed.to_string();
     if whole.chars().count() <= MAX_QUESTION {
         return Some(whole);
@@ -210,25 +235,35 @@ async fn on_message(
         return Ok(Flow::Continue);
     };
     let config: Config = ctx.parse_config()?;
-    let reason = Reason::new(ctx.t_in(
+    let reason = ctx.t_in(
         ctx.locale,
         "phishing-reason",
         &Args::new().with("kind", kind),
-    ))?;
+    );
     if let Err(error) = ctx
         .api
-        .delete_message(message.channel_id, message.id, reason.clone())
+        .delete_message(message.channel_id, message.id, Reason::truncated(&reason))
         .await
     {
         tracing::debug!(?error, guild = %ctx.guild_id, "could not remove a flagged message");
     }
+    if exempt(&ctx, &config, message).await {
+        return Ok(Flow::Continue);
+    }
+    // Through the punisher, so that the removal is a case and is in the log like any other.
+    let settings = Settings {
+        dm: false,
+        ..Settings::default()
+    };
+    let punisher = Punisher::new(&ctx, Moderator::bot(&ctx, "phishing")?, settings)
+        .source(CaseSource::Automod);
+    let (target, reason) = (message.author.id, Some(reason));
     let result = match config.action {
-        Punishment::Ban => {
-            ctx.api
-                .ban(ctx.guild_id, message.author.id, BAN_CLEANUP_SECONDS, reason)
-                .await
-        }
-        Punishment::Kick => ctx.api.kick(ctx.guild_id, message.author.id, reason).await,
+        Punishment::Ban => punisher
+            .ban(target, None, BAN_CLEANUP_SECONDS, reason)
+            .await
+            .map(drop),
+        Punishment::Kick => punisher.kick(target, reason).await.map(drop),
     };
     if let Err(error) = result {
         tracing::warn!(?error, guild = %ctx.guild_id, "could not remove the author of a flagged link");
@@ -243,6 +278,15 @@ pub fn builder(checker: Arc<dyn LinkChecker>) -> Result<ModuleBuilder, CoreError
         down_until: Mutex::new(None),
         asking: Mutex::new(HashMap::new()),
     });
+    let snowflakes = |description: &str, widget: &str| {
+        json!({
+            "type": "array",
+            "maxItems": 50,
+            "items": { "type": "string", "pattern": "^[0-9]{1,20}$" },
+            "description": description,
+            "x-ui": { "level": "basic", "widget": widget }
+        })
+    };
     let schema = json!({
         "type": "object",
         "additionalProperties": false,
@@ -252,16 +296,27 @@ pub fn builder(checker: Arc<dyn LinkChecker>) -> Result<ModuleBuilder, CoreError
                 "enum": ["ban", "kick"],
                 "description": "config-phishing-action",
                 "x-ui": { "level": "basic" }
-            }
+            },
+            "exempt_users": snowflakes("config-phishing-exempt_users", "user"),
+            "exempt_roles": snowflakes("config-phishing-exempt_roles", "role")
         }
     });
-    Ok(
+    Ok(punish::jobs(
         ModuleBuilder::new("phishing", "Phishing", env!("CARGO_PKG_VERSION"))?
             .capability(closure_sdk::Capability::ManageMessages)
             .capability(closure_sdk::Capability::BanMembers)
             .capability(closure_sdk::Capability::KickMembers)
+            .capability(closure_sdk::Capability::ReadBans)
+            .capability(closure_sdk::Capability::ReadGuild)
+            .capability(closure_sdk::Capability::SendMessages)
+            .capability(closure_sdk::Capability::Cases)
+            .capability(closure_sdk::Capability::Storage)
+            .capability(closure_sdk::Capability::Schedule)
             .intents(Intents::GUILD_MESSAGES | Intents::MESSAGE_CONTENT)
-            .config(schema, json!({"action": "ban"}))
+            .config(
+                schema,
+                json!({"action": "ban", "exempt_users": [], "exempt_roles": []}),
+            )
             .on(Subscription::new(EventKind::MessageCreated), {
                 let state = state.clone();
                 move |ctx, event| on_message(state.clone(), ctx, event)
@@ -272,7 +327,7 @@ pub fn builder(checker: Arc<dyn LinkChecker>) -> Result<ModuleBuilder, CoreError
             })
             .catalogs(closure_core::catalogs!())
             .enabled_by_default(),
-    )
+    ))
 }
 
 pub fn module(checker: Arc<dyn LinkChecker>) -> Result<SdkModule, CoreError> {
@@ -304,10 +359,17 @@ mod question_tests {
     }
 
     #[test]
-    fn a_plain_link_is_asked_about_as_it_was_written() {
+    fn what_can_hold_a_secret_is_not_sent() {
+        for link in [
+            "https://example.com/a?invite=secret",
+            "https://example.com/a#secret",
+            "https://name:secret@example.com/a?b=c#d",
+        ] {
+            assert_eq!(shortened(link).as_deref(), Some("https://example.com/a"));
+        }
         assert_eq!(
-            shortened("https://example.com/a?b=c").as_deref(),
-            Some("https://example.com/a?b=c")
+            shortened("www.example.com/a").as_deref(),
+            Some("http://www.example.com/a")
         );
     }
 }

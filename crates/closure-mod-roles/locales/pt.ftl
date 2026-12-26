@@ -50,5 +50,6 @@ roles-reason-ping = Um membro pediu para mencionar o cargo
 roles-reason-ping-end = O minuto para mencionar o cargo acabou
 roles-pingable = { $role } pode ser mencionado durante o próximo minuto.
 roles-not-pingable = Esse cargo não é um que possa ser mencionado dessa forma.
+roles-self-too-powerful = Esse cargo tem permissões de moderação, por isso ninguém pode atribuí-lo a si mesmo.
 roles-too-powerful = Você não pode distribuir um cargo que tem permissões que você não tem.
 roles-restricted = Esse cargo pertence a uma punição, que o dá e o remove. Ele não pode ser distribuído nem removido manualmente.

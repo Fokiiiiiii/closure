@@ -490,6 +490,7 @@ impl closure_api::GuildDirectory for CachedDirectory {
                 color: role.colors.primary_color,
                 position: role.position,
                 managed: role.managed,
+                permissions: role.permissions.bits(),
             });
         }
         Some(closure_api::Directory { channels, roles })

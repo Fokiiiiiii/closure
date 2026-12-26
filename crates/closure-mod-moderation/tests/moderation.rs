@@ -6072,3 +6072,34 @@ async fn a_bulk_ban_of_five_members_is_one_request_not_five() {
         "no member is banned alone"
     );
 }
+
+#[tokio::test]
+async fn a_timed_ban_is_lifted_even_after_a_long_refusal() {
+    for error in [
+        DiscordError::Forbidden("Missing Permissions".into()),
+        DiscordError::Transient("503".into()),
+    ] {
+        let harness = harness();
+        harness
+            .invoke(ban(MEMBER, Some("raid"), Some("1d"), None))
+            .await
+            .unwrap();
+        harness.advance(Duration::from_secs(DAY));
+        for attempt in 1..=closure_core::schedule::MAX_ATTEMPTS {
+            harness.api().fail_nth(1, error.clone());
+            let ended = harness.run_due_jobs().await;
+            assert_eq!(ended.len(), 1);
+            assert!(ended[0].is_err());
+            if attempt < closure_core::schedule::MAX_ATTEMPTS {
+                harness.advance(closure_core::schedule::backoff(attempt));
+            }
+        }
+        harness.advance(closure_core::schedule::backoff(
+            closure_core::schedule::MAX_ATTEMPTS,
+        ));
+        assert!(harness.run_due_jobs().await[0].is_ok());
+        assert!(sequence(&harness).contains(&"unban"), "{error}");
+        harness.advance(Duration::from_secs(DAY));
+        assert!(harness.run_due_jobs().await.is_empty(), "lifted once");
+    }
+}

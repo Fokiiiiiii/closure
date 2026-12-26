@@ -20,6 +20,7 @@ pub mod notify;
 pub mod punish;
 pub mod recent;
 mod span;
+pub mod staff;
 pub mod template;
 pub mod testing;
 pub mod text;

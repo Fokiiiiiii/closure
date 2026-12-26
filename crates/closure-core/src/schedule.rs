@@ -72,6 +72,9 @@ pub struct NewJob {
     pub key: Option<String>,
     /// With `if_absent`: a job of this key that is running is scheduled again, not kept.
     pub rerun_running: bool,
+    /// The job is never given up on: past [`MAX_ATTEMPTS`] it is tried again at the longest
+    /// [`backoff`] until it succeeds or is cancelled.
+    pub until_done: bool,
 }
 
 /// A job that is due, as the module gets it.
@@ -117,7 +120,8 @@ pub trait SchedulerBackend: Send + Sync {
     async fn postpone(&self, id: i64, token: i64, after: Duration) -> Result<(), ScheduleError>;
 
     /// The job failed: try again after `after`, or, if it has been tried [`MAX_ATTEMPTS`] times,
-    /// keep it as failed and no longer hand it out.
+    /// keep it as failed and no longer hand it out. A repeating job goes on with its next planned
+    /// time instead, and one that is to be done in any case ([`NewJob::until_done`]) is tried again.
     async fn retry(
         &self,
         id: i64,
@@ -256,6 +260,7 @@ impl Scheduler {
             key: None,
             if_absent: false,
             rerun_running: false,
+            until_done: false,
         })
     }
 
@@ -280,6 +285,7 @@ pub struct JobBuilder<'a> {
     key: Option<String>,
     if_absent: bool,
     rerun_running: bool,
+    until_done: bool,
 }
 
 impl JobBuilder<'_> {
@@ -295,6 +301,15 @@ impl JobBuilder<'_> {
     pub fn unless_waiting(mut self) -> Self {
         self.if_absent = true;
         self.rerun_running = true;
+        self
+    }
+
+    /// Never give the job up: for work whose loss would leave something standing for ever, such as
+    /// the end of a timed punishment. It is tried again, at the longest once an hour, until it
+    /// succeeds or is cancelled.
+    #[must_use]
+    pub fn until_done(mut self) -> Self {
+        self.until_done = true;
         self
     }
 
@@ -349,6 +364,7 @@ impl JobBuilder<'_> {
                     every,
                     key: self.key,
                     rerun_running: self.rerun_running,
+                    until_done: self.until_done,
                 },
                 self.if_absent,
             )
@@ -370,6 +386,14 @@ struct Stored {
     attempts: u32,
     leased_until: i64,
     failed: bool,
+}
+
+impl Stored {
+    /// Whether the job is given up on after [`MAX_ATTEMPTS`]: one that repeats or is to be done in
+    /// any case is not.
+    fn may_be_given_up(&self) -> bool {
+        self.job.every.is_none() && !self.job.until_done
+    }
 }
 
 #[derive(Debug, Default)]
@@ -550,7 +574,10 @@ impl SchedulerBackend for MemoryScheduler {
         // A job that was taken over and over without ever being reported (the bot keeps stopping
         // while it runs) is given up on too.
         for stored in jobs.by_id.values_mut() {
-            if stored.attempts >= MAX_ATTEMPTS && stored.leased_until <= now {
+            if stored.attempts >= MAX_ATTEMPTS
+                && stored.leased_until <= now
+                && stored.may_be_given_up()
+            {
                 // The old hand-out is void: its reports must not change a job given up on.
                 stored.failed = true;
                 stored.token = 0;
@@ -561,7 +588,7 @@ impl SchedulerBackend for MemoryScheduler {
             .iter()
             .filter(|(_, stored)| {
                 !stored.failed
-                    && stored.attempts < MAX_ATTEMPTS
+                    && (stored.attempts < MAX_ATTEMPTS || !stored.may_be_given_up())
                     && stored.due <= now
                     && stored.leased_until <= now
             })
@@ -643,8 +670,14 @@ impl SchedulerBackend for MemoryScheduler {
             .get_mut(&id)
             .filter(|stored| stored.token == token)
         {
-            stored.failed = stored.attempts >= MAX_ATTEMPTS;
+            let tried_out = stored.attempts >= MAX_ATTEMPTS;
+            stored.failed = tried_out && stored.may_be_given_up();
             stored.due = now.saturating_add(seconds(after));
+            if let Some(every) = stored.job.every.filter(|_| tried_out) {
+                stored.planned = next_run(stored.planned, seconds(every), now);
+                stored.due = stored.planned;
+                stored.attempts = 0;
+            }
             stored.leased_until = 0;
             stored.token = 0;
         }

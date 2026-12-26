@@ -50,5 +50,6 @@ roles-reason-ping = Un miembro pidió mencionar el rol
 roles-reason-ping-end = Terminó el minuto para mencionar el rol
 roles-pingable = { $role } se puede mencionar durante el próximo minuto.
 roles-not-pingable = Ese rol no es uno que se pueda mencionar de esta forma.
+roles-self-too-powerful = Ese rol tiene permisos de moderación, así que nadie puede dárselo a sí mismo.
 roles-too-powerful = No puedes dar un rol que tenga permisos que tú no tienes.
 roles-restricted = Ese rol pertenece a una sanción, que lo da y lo quita. No se puede dar ni quitar a mano.

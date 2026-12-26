@@ -432,7 +432,9 @@ impl CaseBackend for NotifyingCases {
 /// How an event concerns a channel, user or role: events with the same key are handled in order.
 fn ordering_key(event: &Event) -> u64 {
     match event {
-        Event::MemberJoined(member) | Event::MemberUpdated(member) => member.user.id.get(),
+        Event::MemberJoined(member)
+        | Event::MemberUpdated(member)
+        | Event::MemberDeparted(member) => member.user.id.get(),
         Event::MemberLeft { user, .. }
         | Event::BanAdded { user, .. }
         | Event::BanRemoved { user, .. }

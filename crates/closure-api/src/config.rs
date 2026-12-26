@@ -231,6 +231,11 @@ pub(crate) async fn put_config(
                     "changing permissions or moderator_roles requires owner level".into(),
                 ));
             }
+            if ruling_role_added(&state, guild, &current, &overrides)? {
+                return Err(ApiError::Forbidden(
+                    "adding a role that can manage the server requires owner level".into(),
+                ));
+            }
             let settings = compiler.compile(&current)?;
             if stronger_role_added(&current, &overrides, level, settings.permissions())? {
                 return Err(ApiError::Forbidden(
@@ -485,48 +490,81 @@ fn valid_integration_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
 }
 
+/// Every number in the settings that may be the id of a role, but not those of the fields only an
+/// owner may change.
+fn references(document: &GuildOverrides) -> Result<BTreeSet<u64>, ApiError> {
+    fn visit(value: &serde_json::Value, ids: &mut BTreeSet<u64>) {
+        match value {
+            serde_json::Value::String(s) => {
+                if let Ok(id) = s.parse::<u64>() {
+                    ids.insert(id);
+                }
+            }
+            serde_json::Value::Number(n) => {
+                if let Some(id) = n.as_u64() {
+                    ids.insert(id);
+                }
+            }
+            serde_json::Value::Array(values) => values.iter().for_each(|v| visit(v, ids)),
+            serde_json::Value::Object(values) => {
+                for (key, value) in values {
+                    if let Ok(id) = key.parse::<u64>() {
+                        ids.insert(id);
+                    }
+                    visit(value, ids);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut value =
+        serde_json::to_value(document).map_err(|e| ApiError::Internal(e.to_string()))?;
+    if let Some(object) = value.as_object_mut() {
+        for field in PRIVILEGED_FIELDS {
+            object.remove(field);
+        }
+    }
+    let mut ids = BTreeSet::new();
+    visit(&value, &mut ids);
+    Ok(ids)
+}
+
+/// Discord's Administrator, Manage Server and Manage Roles: who holds one can take the others.
+const RULING_POWERS: u64 = 1 << 3 | 1 << 5 | 1 << 28;
+
+/// Whether the new document names a role it did not name before, and that role can manage the
+/// server: a module that hands out roles would hand it to anybody.
+fn ruling_role_added(
+    state: &ApiState,
+    guild: GuildId,
+    current: &GuildOverrides,
+    next: &GuildOverrides,
+) -> Result<bool, ApiError> {
+    let before = references(current)?;
+    let after = references(next)?;
+    if after.is_subset(&before) {
+        return Ok(false);
+    }
+    let directory = state
+        .inner
+        .directory
+        .directory(guild)
+        .ok_or(ApiError::Unavailable)?;
+    Ok(directory.roles.iter().any(|role| {
+        role.permissions & RULING_POWERS != 0
+            && role
+                .id
+                .parse()
+                .is_ok_and(|id| after.contains(&id) && !before.contains(&id))
+    }))
+}
+
 fn stronger_role_added(
     current: &GuildOverrides,
     next: &GuildOverrides,
     level: u8,
     permissions: &closure_core::permission::GuildPermissions,
 ) -> Result<bool, ApiError> {
-    fn references(document: &GuildOverrides) -> Result<BTreeSet<u64>, ApiError> {
-        fn visit(value: &serde_json::Value, ids: &mut BTreeSet<u64>) {
-            match value {
-                serde_json::Value::String(s) => {
-                    if let Ok(id) = s.parse::<u64>() {
-                        ids.insert(id);
-                    }
-                }
-                serde_json::Value::Number(n) => {
-                    if let Some(id) = n.as_u64() {
-                        ids.insert(id);
-                    }
-                }
-                serde_json::Value::Array(values) => values.iter().for_each(|v| visit(v, ids)),
-                serde_json::Value::Object(values) => {
-                    for (key, value) in values {
-                        if let Ok(id) = key.parse::<u64>() {
-                            ids.insert(id);
-                        }
-                        visit(value, ids);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut value =
-            serde_json::to_value(document).map_err(|e| ApiError::Internal(e.to_string()))?;
-        if let Some(object) = value.as_object_mut() {
-            for field in PRIVILEGED_FIELDS {
-                object.remove(field);
-            }
-        }
-        let mut ids = BTreeSet::new();
-        visit(&value, &mut ids);
-        Ok(ids)
-    }
     let before = references(current)?;
     let after = references(next)?;
     let Some(saved) = &current.permissions else {

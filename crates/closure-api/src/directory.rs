@@ -28,6 +28,9 @@ pub struct Role {
     pub color: u32,
     pub position: i64,
     pub managed: bool,
+    /// The bits of its Discord permissions. Not told: the settings are guarded with them.
+    #[serde(skip)]
+    pub permissions: u64,
 }
 #[derive(Debug, Serialize)]
 pub struct Directory {

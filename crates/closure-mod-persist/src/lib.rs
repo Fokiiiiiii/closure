@@ -2,8 +2,8 @@
 //! their nickname.
 //!
 //! The bot cannot read a member who has left, so it keeps a note of each member's roles and
-//! nickname as they change, and reads it when the member joins again. A member nobody changed
-//! since the bot started has no note yet.
+//! nickname as they change and once more when they leave, and reads it when the member joins
+//! again. The note lasts as long as the member stays, and [`KEEP`] from when they left.
 
 use std::time::Duration;
 
@@ -12,7 +12,9 @@ use closure_core::error::DiscordError;
 use closure_core::event::{Event, EventKind, MemberInfo, RoleId};
 use closure_core::module::EventContext;
 use closure_core::subscription::Flow;
-use closure_sdk::{Args, CoreError, Intents, ModuleBuilder, ModuleError, SdkModule, Subscription};
+use closure_sdk::{
+    Args, CoreError, Intents, ModuleBuilder, ModuleError, SdkModule, Subscription, staff,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -20,7 +22,7 @@ use serde_json::json;
 const EN: &str = include_str!("../locales/en.ftl");
 #[cfg(test)]
 const JA: &str = include_str!("../locales/ja.ftl");
-/// How long a note of a member is kept after the last change.
+/// How long a note of a member is kept after they left.
 const KEEP: Duration = Duration::from_hours(2160);
 
 #[derive(Debug, Default, Deserialize)]
@@ -60,7 +62,12 @@ impl Config {
     }
 }
 
-async fn changed(ctx: &EventContext, member: &MemberInfo) -> Result<(), ModuleError> {
+/// Notes what the member has. `keep` is how long, for a member who left.
+async fn changed(
+    ctx: &EventContext,
+    member: &MemberInfo,
+    keep: Option<Duration>,
+) -> Result<(), ModuleError> {
     let config: Config = ctx.parse_config()?;
     let mut note = Note {
         roles: config.kept_roles(member),
@@ -91,6 +98,24 @@ async fn changed(ctx: &EventContext, member: &MemberInfo) -> Result<(), ModuleEr
     if note == Note::default() {
         ctx.store().delete(&key).await.map_err(|e| stored(&e))?;
     } else {
+        match keep {
+            Some(keep) => ctx.store().set_for(&key, &note, keep).await,
+            None => ctx.store().set(&key, &note).await,
+        }
+        .map_err(|e| stored(&e))?;
+    }
+    Ok(())
+}
+
+/// The note of a member who left starts to run out, also when the bot no longer knew the member.
+async fn left(ctx: &EventContext, user: u64) -> Result<(), ModuleError> {
+    let key = key(user);
+    let note = ctx
+        .store()
+        .get::<Note>(&key)
+        .await
+        .map_err(|e| stored(&e))?;
+    if let Some(note) = note {
         ctx.store()
             .set_for(&key, &note, KEEP)
             .await
@@ -131,10 +156,24 @@ async fn joined(ctx: &EventContext, member: &MemberInfo) -> Result<(), ModuleErr
         restoring: false,
     };
     let reason = Reason::new(ctx.t_in(ctx.locale, "persist-reason", &Args::new()))?;
-    let allowed: Vec<u64> = config.roles.iter().filter_map(|r| r.parse().ok()).collect();
+    let mut allowed: Vec<u64> = config.roles.iter().filter_map(|r| r.parse().ok()).collect();
+    allowed.retain(|role| note.roles.contains(role));
     // A failure that may pass (a busy Discord) is tried again, and if it stays, the snapshot is
     // kept for the next time; one that will not (a role above the bot's) is only noted.
     let mut pending: Option<DiscordError> = None;
+    // Whoever may edit the settings chose these roles, and that alone makes nobody a moderator: a
+    // role that carries a moderator's powers is given back by hand.
+    if !allowed.is_empty() {
+        let roles: Vec<RoleId> = allowed.iter().map(|role| RoleId::new(*role)).collect();
+        match again(|| staff::powerful_roles(ctx, &roles)).await {
+            Ok(powerful) => allowed.retain(|role| !powerful.iter().any(|p| p.get() == *role)),
+            Err(error) => {
+                tracing::debug!(?error, guild = %ctx.guild_id, "could not read the roles");
+                allowed.clear();
+                pending = Some(error).filter(DiscordError::is_retryable);
+            }
+        }
+    }
     for role in note.roles.iter().filter(|r| allowed.contains(r)) {
         let given = again(|| {
             ctx.api.add_role(
@@ -189,7 +228,11 @@ async fn joined(ctx: &EventContext, member: &MemberInfo) -> Result<(), ModuleErr
 
 async fn on_member(ctx: EventContext, event: Event) -> Result<Flow, ModuleError> {
     match &event {
-        Event::MemberUpdated(member) if !member.user.bot => changed(&ctx, member).await?,
+        Event::MemberUpdated(member) if !member.user.bot => changed(&ctx, member, None).await?,
+        Event::MemberLeft { user, .. } if !user.bot => left(&ctx, user.id.get()).await?,
+        Event::MemberDeparted(member) if !member.user.bot => {
+            changed(&ctx, member, Some(KEEP)).await?;
+        }
         Event::MemberJoined(member) if !member.user.bot => joined(&ctx, member).await?,
         _ => {}
     }
@@ -219,15 +262,14 @@ pub fn builder() -> Result<ModuleBuilder, CoreError> {
         ModuleBuilder::new("persist", "Persist", env!("CARGO_PKG_VERSION"))?
             .capability(closure_sdk::Capability::ManageRoles)
             .capability(closure_sdk::Capability::ManageNicknames)
+            .capability(closure_sdk::Capability::ReadGuild)
             .capability(closure_sdk::Capability::Storage)
             .intents(Intents::GUILD_MEMBERS)
             .config(schema, json!({"roles": [], "nickname": false}))
-            .on(Subscription::new(EventKind::MemberUpdated), |ctx, event| {
-                on_member(ctx, event)
-            })
-            .on(Subscription::new(EventKind::MemberJoined), |ctx, event| {
-                on_member(ctx, event)
-            })
+            .on(Subscription::new(EventKind::MemberUpdated), on_member)
+            .on(Subscription::new(EventKind::MemberLeft), on_member)
+            .on(Subscription::new(EventKind::MemberDeparted), on_member)
+            .on(Subscription::new(EventKind::MemberJoined), on_member)
             .catalogs(closure_core::catalogs!()),
     )
 }

@@ -5,13 +5,13 @@
 use std::collections::HashSet;
 
 use closure_core::event::MessageInfo;
+use unicode_normalization::UnicodeNormalization as _;
 
-/// Lower-cases `text` and folds it to the forms people type: fullwidth ASCII becomes ASCII,
-/// ideographic space becomes a space, format characters (zero-width, soft hyphen, bidi
-/// controls) and combining marks (U+0300-U+036F) are removed, and runs of whitespace become one
-/// space, with the ends trimmed.
-///
-/// This is not full Unicode NFKC: other compatibility forms are left as they are.
+/// Lower-cases `text` and folds it to the forms people type: compatibility forms become the
+/// plain ones (Unicode NFKC: fullwidth ASCII, halfwidth kana, styled letters), characters that show
+/// nothing (zero-width, soft hyphen, bidi controls, variation selectors, fillers, tags) and
+/// combining marks (U+0300-U+036F) are removed, and runs of whitespace become one space, with
+/// the ends trimmed.
 ///
 /// ```
 /// assert_eq!(closure_sdk::text::normalize("ＨＥＬＬＯ\u{200B} \u{3000} World"), "hello world");
@@ -20,11 +20,15 @@ use closure_core::event::MessageInfo;
 pub fn normalize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pending_space = false;
-    for ch in text.chars() {
-        if is_ignorable(ch) {
-            continue;
-        }
-        let ch = fold_fullwidth(ch);
+    // What shows nothing goes first, so that a mark or a filler between two characters neither
+    // joins them nor keeps them from being joined; what the folding brings out goes after it.
+    let folded = text
+        .chars()
+        .filter(|ch| !is_ignorable(*ch))
+        .nfkc()
+        .flat_map(char::to_lowercase)
+        .filter(|ch| !is_ignorable(*ch));
+    for ch in folded {
         if ch.is_whitespace() {
             pending_space = true;
             continue;
@@ -34,32 +38,38 @@ pub fn normalize(text: &str) -> String {
             out.push(' ');
         }
         pending_space = false;
-        out.extend(ch.to_lowercase());
+        out.push(ch);
     }
     out
 }
 
+/// Whether `ch` shows nothing by itself: Unicode's `Default_Ignorable_Code_Point`, and the
+/// combining marks people put on letters.
 fn is_ignorable(ch: char) -> bool {
     is_combining(ch)
         || matches!(
             ch,
             '\u{00AD}' // soft hyphen
+            | '\u{061C}' // Arabic letter mark
+            | '\u{115F}'..='\u{1160}' // Hangul fillers
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}' // Mongolian selectors and vowel separator
             | '\u{200B}'..='\u{200F}' // zero-width characters and direction marks
             | '\u{202A}'..='\u{202E}' // bidi embedding and override controls
-            | '\u{2060}'..='\u{2064}' // word joiner and invisible operators
+            | '\u{2060}'..='\u{206F}' // word joiner, invisible operators, bidi isolates
+            | '\u{3164}' // Hangul filler
+            | '\u{FE00}'..='\u{FE0F}' // variation selectors
             | '\u{FEFF}' // byte order mark
+            | '\u{FFA0}' // halfwidth Hangul filler
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}' // tags and further variation selectors
         )
 }
 
 fn is_combining(ch: char) -> bool {
     ('\u{0300}'..='\u{036F}').contains(&ch)
-}
-
-fn fold_fullwidth(ch: char) -> char {
-    match ch {
-        '\u{FF01}'..='\u{FF5E}' => char::from_u32(u32::from(ch) - 0xFEE0).unwrap_or(ch),
-        _ => ch,
-    }
 }
 
 /// How a listed word has to occur in the text.
@@ -267,17 +277,20 @@ fn next_link_start(lower: &str, from: usize) -> Option<usize> {
         .find(|&at| is_link_start(lower, at))
 }
 
-/// A link start is never in the middle of a word, so `awww.` is not one.
+/// A scheme starts a link wherever it stands, as Discord shows it: Japanese puts no space in front
+/// of one. A `www.` in the middle of a word (`awww.`) does not.
 fn is_link_start(lower: &str, at: usize) -> bool {
     is_scheme_start(lower, at) || (!preceded_by_word(lower, at) && lower[at..].starts_with(WWW))
 }
 
 fn is_scheme_start(lower: &str, at: usize) -> bool {
-    !preceded_by_word(lower, at) && SCHEMES.iter().any(|scheme| lower[at..].starts_with(scheme))
+    SCHEMES.iter().any(|scheme| lower[at..].starts_with(scheme))
 }
 
+/// Whether what stands at `at` goes on a word: only letters and digits a host name can hold count,
+/// since a kana or a kanji in front belongs to the sentence.
 fn preceded_by_word(lower: &str, at: usize) -> bool {
-    lower[..at].ends_with(char::is_alphanumeric)
+    lower[..at].ends_with(|ch: char| ch.is_ascii_alphanumeric())
 }
 
 fn is_link_delimiter(ch: char) -> bool {
@@ -352,7 +365,7 @@ pub fn invites(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for prefix in INVITE_PREFIXES {
         for (at, _) in lower.match_indices(prefix) {
-            if lower[..at].ends_with(|ch: char| ch.is_alphanumeric() || ch == '-') {
+            if lower[..at].ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '-') {
                 continue;
             }
             let code: String = text[at + prefix.len()..]
@@ -742,9 +755,57 @@ mod tests {
     #[test]
     fn text_that_only_looks_like_a_link_is_not_one() {
         assert!(links("example.com and no scheme").is_empty());
-        assert!(links("xhttps://a.example.com").is_empty());
+        assert!(links("awww.example.com").is_empty());
         assert!(links("http://").is_empty());
         assert!(links("").is_empty());
+    }
+
+    #[test]
+    fn a_link_right_after_a_word_is_a_link() {
+        for text in [
+            "見てhttps://a.example.com/x",
+            "これ、http://a.example.com",
+            "招待はwww.a.example.com",
+            "lookhttps://a.example.com",
+        ] {
+            let found = links(text);
+            assert_eq!(found.len(), 1, "{text}");
+            assert!(found[0].is_domain("example.com"), "{text}");
+        }
+        assert_eq!(invites("招待discord.gg/Abc1"), ["Abc1"]);
+        assert!(invites("notdiscord.gg/Abc1").is_empty());
+    }
+
+    #[test]
+    fn a_character_that_shows_nothing_does_not_hide_a_word() {
+        let list = WordList::new(["bad", "バカ", "ばか"], MatchMode::Contains);
+        for hidden in [
+            '\u{061C}',
+            '\u{115F}',
+            '\u{180E}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{206A}',
+            '\u{3164}',
+            '\u{FE0F}',
+            '\u{FFA0}',
+            '\u{E0041}',
+        ] {
+            assert_eq!(
+                list.find(&format!("b{hidden}ad")),
+                Some("bad"),
+                "{hidden:?}"
+            );
+        }
+        for (text, word) in [
+            ("ﾊﾞｶ", "バカ"),
+            ("は\u{3099}か", "ばか"),
+            ("𝐛𝐚𝐝", "bad"),
+            ("ｂａｄ", "bad"),
+            ("be\u{301}d b\u{301}ad", "bad"),
+        ] {
+            assert_eq!(list.find(text), Some(word), "{text}");
+        }
     }
 
     #[test]

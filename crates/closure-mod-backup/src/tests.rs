@@ -305,21 +305,102 @@ async fn the_daily_backup_is_set_going_when_it_is_turned_on_while_the_bot_runs()
 }
 
 #[tokio::test]
-async fn a_new_backup_replaces_the_old_one_whole_and_leaves_no_row_of_it() {
+async fn an_older_backup_can_be_picked_and_only_a_week_of_them_is_kept() {
     let harness = harness();
     harness.invoke(admin_runs("create")).await.unwrap();
-    harness.api().set_roles(
-        Id::new(GUILD),
-        vec![role(GUILD, false), role(STAFF, false), role(401, false)],
-    );
-    let replies = harness.invoke(admin_runs("create")).await.unwrap();
-    assert!(replies.last().unwrap().content.contains("2 role(s)"));
+    // Two of the channels go, which is not half of the server, and nobody sees it for days.
+    harness
+        .api()
+        .set_roles(Id::new(GUILD), vec![role(GUILD, false), role(401, false)]);
+    for _ in 0..7 {
+        harness.advance(std::time::Duration::from_hours(24));
+        harness.invoke(admin_runs("create")).await.unwrap();
+    }
+    let info = harness.invoke(admin_runs("info")).await.unwrap();
+    assert!(info.last().unwrap().content.contains("\n8. "), "{info:?}");
+    harness.invoke(admin_runs("restore")).await.unwrap();
+    assert_eq!(made(&harness), (0, 0), "nothing of the newest is missing");
+    let oldest = || {
+        admin_runs("restore").option(
+            "backup",
+            closure_core::event::CommandOptionValue::Integer(8),
+        )
+    };
+    harness.invoke(oldest()).await.unwrap();
+    assert_eq!(made(&harness), (1, 0), "the role the first backup knew");
+    harness.invoke(oldest()).await.unwrap();
+    assert_eq!(made(&harness), (1, 0), "it is there under its new id");
+
+    harness.invoke(admin_runs("create")).await.unwrap();
     let store = harness.store();
     assert!(store.list("g1:", 1000).await.unwrap().is_empty());
-    assert_eq!(store.list("g2:role:", 1000).await.unwrap().len(), 2);
+    assert!(!store.list("g2:", 1000).await.unwrap().is_empty());
+    assert!(store.list("now:", 1000).await.unwrap().is_empty());
+    let replies = harness.invoke(oldest()).await.unwrap();
+    assert!(replies.last().unwrap().content.contains("Created again 0"));
+}
+
+#[tokio::test]
+async fn a_restore_too_long_for_a_command_is_carried_on_by_a_job() {
+    let harness = harness();
+    harness.invoke(admin_runs("create")).await.unwrap();
     gone(&harness);
-    harness.invoke(admin_runs("restore")).await.unwrap();
-    assert_eq!(made(&harness).0, 2, "both roles of the second backup");
+    crate::race::STEP.with(|step| step.set(std::time::Duration::ZERO));
+    let replies = harness.invoke(admin_runs("restore")).await.unwrap();
+    assert!(
+        replies
+            .last()
+            .unwrap()
+            .content
+            .contains("goes on by itself"),
+        "{replies:?}"
+    );
+    assert_eq!(made(&harness), (1, 0));
+    let replies = harness.invoke(admin_runs("create")).await.unwrap();
+    assert!(
+        replies.last().unwrap().content.contains("under way"),
+        "a server half restored is not backed up: {replies:?}"
+    );
+    for _ in 0..3 {
+        harness.advance(std::time::Duration::from_secs(1));
+        for ended in harness.run_due_jobs().await {
+            ended.unwrap();
+        }
+    }
+    assert_eq!(made(&harness), (1, 2));
+    let info = harness.invoke(admin_runs("info")).await.unwrap();
+    assert!(
+        info.last()
+            .unwrap()
+            .content
+            .contains("created again 1 role(s) and 2 channel(s). Could not create: 0"),
+        "{info:?}"
+    );
+    assert_eq!(harness.jobs(), 0);
+}
+
+/// The host stops a command after ten seconds, wherever it is.
+#[tokio::test]
+async fn a_restore_the_host_cut_off_goes_on_by_itself_and_does_not_lock_everyone_out() {
+    let harness = harness();
+    harness.invoke(admin_runs("create")).await.unwrap();
+    gone(&harness);
+    let reached = std::sync::Arc::new(tokio::sync::Notify::new());
+    let go = std::sync::Arc::new(tokio::sync::Notify::new());
+    crate::race::PAUSE.with(|pause| *pause.borrow_mut() = Some((reached, go)));
+    let cut = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        harness.invoke(admin_runs("restore")),
+    )
+    .await;
+    assert!(cut.is_err());
+    harness.advance(std::time::Duration::from_secs(66));
+    for ended in harness.run_due_jobs().await {
+        ended.unwrap();
+    }
+    assert_eq!(made(&harness), (1, 2));
+    let replies = harness.invoke(admin_runs("restore")).await.unwrap();
+    assert!(replies.last().unwrap().content.contains("Created again 0"));
 }
 
 #[tokio::test]
@@ -509,9 +590,13 @@ async fn a_restore_keeps_the_lock_for_as_long_as_it_makes_things() {
     assert!(crate::lock(&ctx).await.unwrap());
     // As if the lock had run out while the restore was still making roles.
     harness.store().delete(crate::LOCK).await.unwrap();
-    crate::remember(&ctx, &crate::Restored::default())
-        .await
-        .unwrap();
+    let mut step = crate::Step {
+        ctx: &ctx,
+        run: &mut crate::Run::default(),
+        until: std::time::Instant::now(),
+        tried: false,
+    };
+    step.note(None).await.unwrap();
     assert!(
         !crate::lock(&ctx).await.unwrap(),
         "a second restore is still kept out"

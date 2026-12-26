@@ -7,6 +7,7 @@ Give a member back their roles and nickname when they rejoin.
 
 ## Capabilities
 
+- `read_guild`
 - `manage_nicknames`
 - `manage_roles`
 - `respond_to_interactions`

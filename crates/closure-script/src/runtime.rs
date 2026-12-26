@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
@@ -69,6 +70,10 @@ pub trait HostApi: Send + Sync {
     fn limit_failure(&self) -> Option<String> {
         None
     }
+    /// Whether the script waits for one of these calls now, as for a Discord that is slow to answer.
+    fn waiting(&self) -> bool {
+        false
+    }
 }
 
 /// Implementations must interrupt their own execution when `budget` is exhausted.
@@ -108,7 +113,8 @@ pub enum CallError {
     Busy,
     /// The script failed; only the guild that ran it is affected.
     Failed(String),
-    /// The pool failed (a lost worker, a missed deadline); every script on it is affected.
+    /// The pool failed (a lost worker, a script that does not stop by itself); every call on it is
+    /// affected.
     Runtime(String),
 }
 
@@ -313,12 +319,16 @@ impl Pool {
             deadline: Instant::now() + limits.wall_time(),
         };
         let (send, receive) = oneshot::channel::<Result<Value, CallError>>();
+        let started = Arc::new(AtomicBool::new(false));
+        let (running, asked) = (Arc::clone(&started), Arc::clone(&host));
         self.queue
             .try_send(Box::new(move || {
                 let result = catch_unwind(AssertUnwindSafe(|| -> Result<Value, CallError> {
+                    // Its turn came too late: the script did nothing wrong, it did not even run.
                     if Instant::now() >= budget.deadline {
-                        return Err(CallError::Runtime("script deadline exceeded".into()));
+                        return Err(CallError::Busy);
                     }
+                    running.store(true, Ordering::Release);
                     let result = runtime
                         .call(input, Arc::clone(&host), budget)
                         .map_err(CallError::Failed);
@@ -339,7 +349,17 @@ impl Pool {
         let result =
             tokio::time::timeout_at(tokio::time::Instant::from_std(budget.deadline), receive)
                 .await
-                .map_err(|_| CallError::Runtime("script deadline exceeded".into()))?
+                .map_err(|_| {
+                    if !started.load(Ordering::Acquire) {
+                        // It still waits for a worker, which other calls hold.
+                        CallError::Busy
+                    } else if asked.waiting() || asked.limit_failure().is_some() {
+                        // A host call took the time, in this guild: the pool is fine.
+                        CallError::Failed("script deadline exceeded".into())
+                    } else {
+                        CallError::Runtime("script deadline exceeded".into())
+                    }
+                })?
                 .map_err(|_| CallError::Runtime("script worker stopped".into()))??;
         let actions = result
             .as_array()

@@ -11,34 +11,22 @@ use std::time::Duration;
 use closure_core::action::{Action, ChannelKind, NewChannel, Outcome, Reason};
 use closure_core::event::{Event, EventKind, MessageInfo, RoleId, UserId};
 use closure_core::module::EventContext;
-use closure_core::permission::Actor;
 use closure_core::subscription::Flow;
 use closure_sdk::duration::parse as parse_duration;
 use closure_sdk::punish::{self, Moderator, Punisher, Settings};
 use closure_sdk::{
     Args, Capability, ChannelId, Command, CommandArgs, CommandCx, CoreError, Intents, Level,
     ModuleBuilder, ModuleError, PermissionSpec, SdkModule, Subscription, UserError,
-    parse_module_config,
+    parse_module_config, staff,
 };
 use serde::Deserialize;
 use serde_json::json;
-use twilight_model::guild::Permissions;
 
 const CHANNELS: &str = "honeypots";
 /// The most channels listed in one reply.
 const MAX_LISTED: usize = 50;
 /// The most hours of a banned member's messages that are deleted.
 const MAX_DELETE_HOURS: u32 = 168;
-
-/// The powers that make a member one of the staff, who are never punished.
-const STAFF: Permissions = Permissions::ADMINISTRATOR
-    .union(Permissions::MANAGE_GUILD)
-    .union(Permissions::MANAGE_ROLES)
-    .union(Permissions::MANAGE_CHANNELS)
-    .union(Permissions::BAN_MEMBERS)
-    .union(Permissions::KICK_MEMBERS)
-    .union(Permissions::MODERATE_MEMBERS)
-    .union(Permissions::MANAGE_MESSAGES);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -203,8 +191,7 @@ async fn create(cx: CommandCx, args: Create) -> Result<(), UserError> {
 /// Whether the author must be left alone: the bot, the owner, the staff and the listed members.
 async fn exempt(ctx: &EventContext, config: &Config, message: &MessageInfo) -> bool {
     let author = message.author.id;
-    if Some(author) == ctx.bot() || ids(&config.exempt_users, UserId::new_checked).contains(&author)
-    {
+    if ids(&config.exempt_users, UserId::new_checked).contains(&author) {
         return true;
     }
     if ids(&config.exempt_roles, RoleId::new_checked)
@@ -213,47 +200,7 @@ async fn exempt(ctx: &EventContext, config: &Config, message: &MessageInfo) -> b
     {
         return true;
     }
-    // A moderator by the server's own settings has no power of Discord's to show for it.
-    let actor = Actor {
-        user: author,
-        roles: message.author_roles.clone(),
-        administrator: false,
-        owner: false,
-    };
-    if ctx.permissions().level_of(&actor) >= Level::MODERATOR {
-        return true;
-    }
-    // The host usually knows the owner already: asking Discord for every post of a raid would
-    // spend the guild's rate limit, and a refused ask spares the poster.
-    let owner = match ctx.api.guild_owner().await {
-        Ok(Some(owner)) => owner,
-        _ => match ctx.api.get_guild(ctx.guild_id).await {
-            Ok(guild) => guild.owner_id,
-            // Not knowing who the owner is, nobody is punished.
-            Err(_) => return true,
-        },
-    };
-    if owner == author {
-        return true;
-    }
-    // Without a role, no role of Discord's can make the poster staff: a raider's fresh account
-    // needs no list of the guild's roles.
-    if message.author_roles.is_empty() {
-        return false;
-    }
-    match ctx
-        .api
-        .execute(Action::ListRoles {
-            guild_id: ctx.guild_id,
-        })
-        .await
-    {
-        Ok(Outcome::Roles(roles)) => roles
-            .iter()
-            .filter(|role| message.author_roles.contains(&role.id))
-            .any(|role| role.permissions.intersects(STAFF)),
-        _ => true,
-    }
+    staff::is_staff(ctx, author, &message.author_roles).await
 }
 
 /// Somebody posted: in a honeypot channel they are punished and the message is deleted.

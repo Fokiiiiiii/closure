@@ -97,6 +97,7 @@ subscribed to; they have `component`, `modal` and `job`. In a plain module the s
 
 Events about roles, threads and cases:
 
+- `MemberDeparted` (`GUILD_MEMBERS`): the member who just left, with the roles and nickname the bot had cached. It follows `MemberLeft`, and is not sent when the bot did not know the member.
 - `RolesChanged` (`GUILD_MEMBERS`): a member gained (`added`) or lost (`removed`) roles, against the roles the bot had cached. Nothing is sent when the bot did not know the member's roles before. `MemberUpdated` is still sent for the same update.
 - `ThreadCreated`, `ThreadArchived`, `ThreadUnarchived`, `ThreadDeleted` (`GUILDS`): `ThreadCreated` only for a thread that was just made; threads the bot learns of at start-up or when it is added to one are not announced. Archive and unarchive compare with the cached state, so nothing is sent when that state is unknown. A thread counts as part of its parent channel for `in_channels` and `not_in_channels`. These events carry no roles, so `ignore_roles` does not apply to them.
 - `CaseCreated`: a case recorded in the guild by any module, delivered once after it was stored. The module that recorded it gets it too, so compare `case.module` with your own id. A failing handler does not fail the recording. A case recorded while a `CaseCreated` handler runs is stored but not announced again, so announcements never chain; the case quota is not used up by such a loop.

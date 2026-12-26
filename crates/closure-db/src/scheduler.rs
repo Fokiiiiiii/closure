@@ -177,7 +177,7 @@ impl SchedulerBackend for Db {
                 "UPDATE scheduled_jobs
                  SET name = $2, payload = $3, every_seconds = $4, attempts = 0,
                      leased_until = NULL, state = 'pending', last_error = NULL, updated_at = now(),
-                     claim_token = 0,
+                     claim_token = 0, until_done = $7,
                      run_at = COALESCE(to_timestamp($5), now() + $6 * interval '1 second'),
                      planned_at = COALESCE(to_timestamp($5), now() + $6 * interval '1 second')
                  WHERE id = $1",
@@ -188,6 +188,7 @@ impl SchedulerBackend for Db {
             .bind(every)
             .bind(at)
             .bind(after)
+            .bind(job.until_done)
             .execute(&mut *tx)
             .await
             .map_err(backend)?;
@@ -208,10 +209,11 @@ impl SchedulerBackend for Db {
             }
             sqlx::query_scalar(
                 "INSERT INTO scheduled_jobs
-                     (module, guild_id, name, payload, every_seconds, dedupe_key, run_at, planned_at)
+                     (module, guild_id, name, payload, every_seconds, dedupe_key, run_at, planned_at,
+                      until_done)
                  VALUES ($1, $2, $3, $4, $5, $6,
                          COALESCE(to_timestamp($7), now() + $8 * interval '1 second'),
-                         COALESCE(to_timestamp($7), now() + $8 * interval '1 second'))
+                         COALESCE(to_timestamp($7), now() + $8 * interval '1 second'), $9)
                  RETURNING id",
             )
             .bind(job.module.as_str())
@@ -222,6 +224,7 @@ impl SchedulerBackend for Db {
             .bind(&job.key)
             .bind(at)
             .bind(after)
+            .bind(job.until_done)
             .fetch_one(&mut *tx)
             .await
             .map_err(backend)?
@@ -262,7 +265,7 @@ impl SchedulerBackend for Db {
              SET state = 'failed', last_error = 'taken too many times without an answer',
                  updated_at = now(), claim_token = 0
              WHERE state = 'pending' AND run_at <= now() AND attempts >= $1
-               AND leased_until <= now()",
+               AND leased_until <= now() AND NOT until_done AND every_seconds IS NULL",
         )
         .bind(i32::try_from(MAX_ATTEMPTS).unwrap_or(i32::MAX))
         .execute(&self.pool)
@@ -271,7 +274,8 @@ impl SchedulerBackend for Db {
         let rows: Vec<Claimed> = sqlx::query_as(
             "WITH due AS (
                  SELECT id FROM scheduled_jobs
-                 WHERE state = 'pending' AND run_at <= now() AND attempts < $3
+                 WHERE state = 'pending' AND run_at <= now()
+                   AND (attempts < $3 OR until_done OR every_seconds IS NOT NULL)
                    AND (leased_until IS NULL OR leased_until <= now())
                  ORDER BY run_at, id
                  LIMIT $1
@@ -352,9 +356,23 @@ impl SchedulerBackend for Db {
     ) -> Result<(), ScheduleError> {
         sqlx::query(
             "UPDATE scheduled_jobs
-             SET state = CASE WHEN attempts >= $4 THEN 'failed' ELSE 'pending' END,
+             SET state = CASE WHEN attempts >= $4 AND NOT until_done AND every_seconds IS NULL
+                         THEN 'failed' ELSE 'pending' END,
                  leased_until = NULL, claim_token = 0, last_error = left($5, 1000),
-                 updated_at = now(), run_at = now() + $3 * interval '1 second'
+                 updated_at = now(),
+                 -- A repeating job that was tried out goes on with its next planned time.
+                 attempts = CASE WHEN attempts >= $4 AND every_seconds IS NOT NULL
+                            THEN 0 ELSE attempts END,
+                 planned_at = CASE WHEN attempts >= $4 AND every_seconds IS NOT NULL
+                     THEN planned_at + (every_seconds::double precision
+                         * (GREATEST(floor(extract(epoch FROM now() - planned_at) / every_seconds), 0) + 1))
+                         * interval '1 second'
+                     ELSE planned_at END,
+                 run_at = CASE WHEN attempts >= $4 AND every_seconds IS NOT NULL
+                     THEN planned_at + (every_seconds::double precision
+                         * (GREATEST(floor(extract(epoch FROM now() - planned_at) / every_seconds), 0) + 1))
+                         * interval '1 second'
+                     ELSE now() + $3 * interval '1 second' END
              WHERE id = $1 AND claim_token = $2",
         )
         .bind(id)
@@ -1169,5 +1187,68 @@ mod tests {
             db.claim_due(1, LEASE).await.unwrap().is_empty(),
             "the holder renewed its lease"
         );
+    }
+
+    /// Fails the one job that is due, and lets the wait before its next try pass.
+    async fn refuse_due_job(db: &Db) -> u32 {
+        let due = db.claim_due(10, LEASE).await.unwrap();
+        assert_eq!(due.len(), 1);
+        db.retry(due[0].id, due[0].token, backoff(due[0].attempt), "refused")
+            .await
+            .unwrap();
+        due[0].attempt
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_job_to_be_done_in_any_case_is_never_given_up(pool: PgPool) {
+        let db = database(pool).await;
+        scheduler(&db, "moderation", 1)
+            .job("unban", &json!({}))
+            .unwrap()
+            .key("unban:1")
+            .until_done()
+            .after(Duration::ZERO)
+            .await
+            .unwrap();
+        for round in 1..=MAX_ATTEMPTS + 6 {
+            assert_eq!(refuse_due_job(&db).await, round);
+            age(&db, 3600).await;
+        }
+        // Nor when it is taken over and over without an answer.
+        assert_eq!(db.claim_due(10, LEASE).await.unwrap().len(), 1);
+        age(&db, 3600).await;
+        let again = db.claim_due(10, LEASE).await.unwrap();
+        db.complete(again[0].id, again[0].token).await.unwrap();
+        assert_eq!(count(&db).await, 0);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_repeating_job_that_was_tried_out_goes_on_with_its_next_time(pool: PgPool) {
+        let db = database(pool).await;
+        scheduler(&db, "backup", 1)
+            .job("daily", &json!({}))
+            .unwrap()
+            .key("daily")
+            .every(Duration::from_hours(24), Duration::ZERO)
+            .await
+            .unwrap();
+        for _ in 1..=MAX_ATTEMPTS {
+            refuse_due_job(&db).await;
+            sqlx::query("UPDATE scheduled_jobs SET run_at = now() WHERE attempts > 0")
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        assert!(db.claim_due(10, LEASE).await.unwrap().is_empty());
+        let (state, wait): (String, i64) = sqlx::query_as(
+            "SELECT state, extract(epoch FROM run_at - now())::bigint FROM scheduled_jobs",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "pending");
+        assert!((86_000..=86_400).contains(&wait), "{wait}");
+        age(&db, 86_400).await;
+        assert_eq!(refuse_due_job(&db).await, 1);
     }
 }

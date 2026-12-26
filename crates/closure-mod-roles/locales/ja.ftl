@@ -50,5 +50,6 @@ roles-reason-ping = メンバーがロールのメンションを求めた
 roles-reason-ping-end = ロールをメンションできる1分間が終わった
 roles-pingable = { $role } を、これから1分間メンションできます。
 roles-not-pingable = そのロールは、この方法でメンションできるロールではありません。
+roles-self-too-powerful = このロールにはモデレーターの権限があるため、自分では付けられません。
 roles-too-powerful = 自分が持っていない権限を含むロールは付けられません。
 roles-restricted = そのロールは処罰が付け外しするものです。手動で付与したり外したりはできません。

@@ -19,8 +19,21 @@ fn member(user: u64, roles: &[u64], nick: Option<&str>) -> MemberInfo {
     }
 }
 
+fn role(id: u64, permissions: u64) -> twilight_model::guild::Role {
+    serde_json::from_value(serde_json::json!({
+        "id": id.to_string(), "name": format!("role-{id}"), "color": 0, "colors": {
+            "primary_color": 0, "secondary_color": null, "tertiary_color": null },
+        "hoist": false, "managed": false, "mentionable": false,
+        "permissions": permissions.to_string(), "position": 1, "flags": 0,
+    }))
+    .unwrap()
+}
+
 fn harness(nickname: bool) -> Harness {
     let harness = Harness::new(builder().unwrap()).unwrap();
+    harness
+        .api()
+        .set_roles(GuildId::new(1), vec![role(10, 0), role(11, 0), role(12, 8)]);
     harness.set_config(serde_json::json!({"roles": ["10", "11"], "nickname": nickname}));
     harness
 }
@@ -51,7 +64,7 @@ async fn a_member_gets_back_the_kept_roles_when_they_rejoin() {
         .emit(Event::MemberJoined(member(7, &[], None)))
         .await
         .unwrap();
-    assert_eq!(harness.actions().len(), 1);
+    assert_eq!(self::given(&harness).len(), 1);
 }
 
 #[tokio::test]
@@ -172,7 +185,8 @@ async fn a_busy_discord_is_asked_again_and_a_refusal_is_not() {
         .await
         .unwrap();
     refused.api().fail_nth(
-        1,
+        // The roles of the server are read first.
+        2,
         closure_core::error::DiscordError::Forbidden("above the bot".into()),
     );
     refused
@@ -180,4 +194,74 @@ async fn a_busy_discord_is_asked_again_and_a_refusal_is_not() {
         .await
         .unwrap();
     assert_eq!(given(&refused), 0, "a refusal is not tried again");
+}
+
+fn left(user: u64) -> Event {
+    Event::MemberLeft {
+        guild_id: GuildId::new(1),
+        user: member(user, &[], None).user,
+    }
+}
+
+fn given(harness: &Harness) -> Vec<u64> {
+    harness
+        .actions()
+        .iter()
+        .filter_map(|a| match a {
+            Action::AddRole { role_id, .. } => Some(role_id.get()),
+            _ => None,
+        })
+        .collect()
+}
+
+const DAY: std::time::Duration = std::time::Duration::from_hours(24);
+
+#[tokio::test]
+async fn a_note_lasts_while_the_member_stays_and_ninety_days_after() {
+    for (away, expected) in [(80, vec![10]), (100, vec![])] {
+        let harness = harness(false);
+        harness
+            .emit(Event::MemberUpdated(member(7, &[10], None)))
+            .await
+            .unwrap();
+        harness.advance(DAY * 200);
+        harness.emit(left(7)).await.unwrap();
+        harness.advance(DAY * away);
+        harness
+            .emit(Event::MemberJoined(member(7, &[], None)))
+            .await
+            .unwrap();
+        assert_eq!(given(&harness), expected, "{away} days");
+    }
+}
+
+#[tokio::test]
+async fn a_member_nobody_ever_changed_is_noted_when_they_leave() {
+    let harness = harness(false);
+    harness.emit(left(7)).await.unwrap();
+    harness
+        .emit(Event::MemberDeparted(member(7, &[10, 99], None)))
+        .await
+        .unwrap();
+    harness.advance(DAY * 80);
+    harness
+        .emit(Event::MemberJoined(member(7, &[], None)))
+        .await
+        .unwrap();
+    assert_eq!(given(&harness), [10]);
+}
+
+#[tokio::test]
+async fn a_role_with_powers_does_not_come_back_by_itself() {
+    let harness = harness(false);
+    harness.set_config(serde_json::json!({"roles": ["10", "12"], "nickname": false}));
+    harness
+        .emit(Event::MemberUpdated(member(7, &[10, 12], None)))
+        .await
+        .unwrap();
+    harness
+        .emit(Event::MemberJoined(member(7, &[], None)))
+        .await
+        .unwrap();
+    assert_eq!(given(&harness), [10]);
 }
