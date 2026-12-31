@@ -20,8 +20,7 @@ hyper.workspace = true
 hyper-rustls.workspace = true
 hyper-util.workspace = true
 metrics.workspace = true
-# Not used in code: enabling its `ring` feature once makes rustls pick the crypto provider
-# for every TLS user in the process (Twilight, sqlx) without a manual install step.
+# Use the ring provider for platform certificate verification and the TLS users in the process.
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
