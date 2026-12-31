@@ -15,8 +15,14 @@ pub struct HttpFetcher {
 impl HttpFetcher {
     #[must_use]
     pub fn new() -> Self {
+        #[expect(
+            deprecated,
+            reason = "keep the configured ring provider until a separate TLS backend migration"
+        )]
+        let provider = rustls::crypto::ring::default_provider();
         let connector = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_platform_verifier()
+            .with_provider_and_platform_verifier(provider)
+            .unwrap_or_else(|error| panic!("failure to initialize platform verifier: {error}"))
             .https_only()
             .enable_http1()
             .build();
